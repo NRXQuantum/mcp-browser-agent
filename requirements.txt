@@ -1,0 +1,7 @@
+mcp>=1.9,<2
+playwright>=1.45
+starlette>=0.37
+uvicorn>=0.30
+websockets>=12
+pyyaml>=6
+cryptography>=42

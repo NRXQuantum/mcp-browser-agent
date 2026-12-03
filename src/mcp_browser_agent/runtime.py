@@ -1,0 +1,256 @@
+"""Runtime: the single choke-point every tool call passes through."""
+from __future__ import annotations
+
+import asyncio
+import collections
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from . import sanitize
+from .approvals import ApprovalQueue, Denied
+from .audit import AuditLog
+from .config import Settings
+from .plugins import Registry, ToolSpec
+from .state import State
+from .urlguard import Blocked, UrlGuard, is_sensitive_host, match_domain
+
+HIGH_RISK = ("high", "critical")
+
+
+class ToolError(Exception):
+    pass
+
+
+class EventBus:
+    def __init__(self) -> None:
+        self.subs: set[asyncio.Queue] = set()
+        self.recent: collections.deque = collections.deque(maxlen=300)
+
+    def publish(self, ev: dict) -> None:
+        ev.setdefault("ts", time.time())
+        if ev.get("t") != "frame":
+            self.recent.append(ev)
+        for q in list(self.subs):
+            if ev.get("t") == "frame":
+                while q.qsize() > 2:   # slow viewer: drop stale frames, never block the agent
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+            try:
+                q.put_nowait(ev)
+            except asyncio.QueueFull:
+                pass
+
+
+class Runtime:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        settings.prepare_dirs()
+        self.audit = AuditLog(settings.audit_log)
+        self.state = State(Path(settings.home) / "state.json")
+        self.bus = EventBus()
+        self.approvals = ApprovalQueue(settings.approval_timeout, self.bus.publish, self.audit)
+        self.registry = Registry(self.state, settings.plugins_dir)
+        self.registry.set_config_enabled(settings.enabled_tools)
+        self.guard = UrlGuard(settings.allow_localhost, {settings.port, settings.mcp_port})
+        self.mode = settings.mode
+        self.trusted_scope = list(settings.trusted_scope)
+        self.killed = False
+        self.paused = False
+        self.takeover = False
+        self.inflight: set[asyncio.Future] = set()
+        self.allowed_once: set[str] = set()
+        self.browser: Any = None
+        self._calls = collections.deque(maxlen=2000)
+        self.on_tools_changed: Callable[[], None] = lambda: None
+        self.registry.load_builtin()
+        self.registry.scan_plugins()
+
+    # -- state helpers ---------------------------------------------------------------------
+    def snapshot(self) -> dict[str, Any]:
+        return {"mode": self.mode, "trusted_scope": self.trusted_scope, "killed": self.killed,
+                "paused": self.paused, "takeover": self.takeover}
+
+    def publish_state(self) -> None:
+        self.bus.publish({"t": "state", **self.snapshot()})
+
+    def set_mode(self, mode: str, scope: list[str] | None = None, who: str = "user") -> None:
+        if mode not in ("safe", "trusted"):
+            raise ValueError("bad mode")
+        if mode == "trusted":
+            self.trusted_scope = scope or self.trusted_scope or ["*"]
+        self.mode = mode
+        self.audit.write("mode_changed", mode=mode, scope=self.trusted_scope if mode == "trusted" else None, by=who)
+        self.publish_state()
+
+    def kill(self) -> None:
+        self.killed = True
+        for f in list(self.inflight):
+            f.cancel()
+        self.approvals.deny_all()
+        self.audit.write("kill_switch", state="engaged")
+        self.publish_state()
+
+    def rearm(self) -> None:
+        self.killed = False
+        self.audit.write("kill_switch", state="released")
+        self.publish_state()
+
+    def set_takeover(self, on: bool) -> None:
+        self.takeover = on
+        self.audit.write("takeover", state="started" if on else "ended")
+        self.publish_state()
+
+    def set_paused(self, on: bool) -> None:
+        self.paused = on
+        self.audit.write("pause", state=on)
+        self.publish_state()
+
+    # -- domain policy ---------------------------------------------------------------------
+    async def authorize_navigation(self, url: str, top_level: bool = True) -> str:
+        """Hard guards first (never overridable), then domain policy for the current mode."""
+        host = await self.guard.check(url, top_level=top_level)
+        if not host or not top_level:
+            return host
+        d = self.state.data
+        s = self.settings
+        if match_domain(host, s.blocked_domains) or match_domain(host, d["deny_domains"]):
+            raise Blocked(f"domain {host} is on the block list")
+        if self.mode == "trusted":
+            if not match_domain(host, self.trusted_scope):
+                raise Blocked(f"domain {host} is outside the Full Control scope {self.trusted_scope}")
+            return host
+        if (match_domain(host, s.allowed_domains) or match_domain(host, d["allow_domains"])
+                or host in self.allowed_once):
+            return host
+        decision = await self.approvals.request(
+            "domain", f"Allow the agent to open {host}?", risk="medium", details={"host": host, "url": url},
+            options=["allow_once", "allow_always", "deny"])
+        if decision == "allow_always":
+            self.state.add("allow_domains", host)
+        else:
+            self.allowed_once.add(host)
+        return host
+
+    # -- tool dispatch -----------------------------------------------------------------------
+    async def call(self, spec: ToolSpec, kwargs: dict[str, Any]) -> Any:
+        ctx = ToolContext(self, spec, kwargs)
+        t0, status, err = time.time(), "ok", None
+        self.bus.publish({"t": "action", "phase": "start", "tool": spec.name, "risk": spec.risk,
+                          "args": ctx.safe_args()})
+        try:
+            if self.killed:
+                raise ToolError("KILL SWITCH is engaged by the user. Stop and tell the user; do not retry.")
+            if not self.registry.is_enabled(spec):
+                raise ToolError(f"tool {spec.name!r} is disabled. Use request_tool_enable to ask the user.")
+            await self._wait_for_human()
+            now = time.time()
+            self._calls.append(now)
+            if sum(1 for c in self._calls if now - c < 60) > self.settings.rate_limit_per_min:
+                raise ToolError("tool-call rate limit exceeded; slow down")
+            if self.mode == "safe" and (spec.risk in HIGH_RISK or spec.confirm):
+                await self.approvals.request("action", f"Run {spec.name}?", risk=spec.risk,
+                                             details={"tool": spec.name, "scope": spec.scope, "args": ctx.safe_args()})
+                ctx.decision = "approved"
+            elif self.mode == "trusted":
+                ctx.decision = "auto(trusted)"
+            inner = asyncio.ensure_future(spec.fn(ctx, **kwargs))
+            self.inflight.add(inner)
+            try:
+                done, _ = await asyncio.wait({inner}, timeout=spec.timeout + self.settings.approval_timeout)
+            except asyncio.CancelledError:
+                inner.cancel()
+                raise
+            finally:
+                self.inflight.discard(inner)
+            if not done:
+                inner.cancel()
+                raise ToolError(f"{spec.name} timed out after {spec.timeout}s")
+            if inner.cancelled():
+                raise ToolError("Action cancelled by the user's kill switch.")
+            return inner.result()
+        except (Denied, Blocked) as e:
+            status, err = "denied" if isinstance(e, Denied) else "blocked", str(e)
+            raise ToolError(err) from None
+        except ToolError as e:
+            status, err = "error", str(e)
+            raise
+        except Exception as e:
+            status, err = "error", f"{type(e).__name__}: {e}"
+            raise ToolError(f"{spec.name} failed: {type(e).__name__}: {str(e)[:400]}") from None
+        finally:
+            ms = int((time.time() - t0) * 1000)
+            self.audit.write("tool_call", tool=spec.name, scope=spec.scope, risk=spec.risk, mode=self.mode,
+                             decision=ctx.decision, status=status, error=err, ms=ms, args=ctx.safe_args(),
+                             url=ctx.url_hint())
+            self.bus.publish({"t": "action", "phase": "end", "tool": spec.name, "status": status,
+                              "error": err, "ms": ms})
+
+    async def _wait_for_human(self) -> None:
+        deadline = time.time() + 30
+        while (self.paused or self.takeover) and not self.killed:
+            if time.time() > deadline:
+                raise ToolError("The user has paused the agent or taken control. Wait, then poll get_status.")
+            await asyncio.sleep(0.25)
+        if self.killed:
+            raise ToolError("KILL SWITCH is engaged by the user.")
+
+
+class ToolContext:
+    """What a tool function receives: safe helpers only (no shell, no raw settings secrets)."""
+
+    def __init__(self, rt: Runtime, spec: ToolSpec, kwargs: dict[str, Any]):
+        self.rt, self.spec, self.kwargs = rt, spec, kwargs
+        self.decision = "allowed"
+        self._secret_args: set[str] = set(spec.secret_args)   # masked in logs/live view until a tool proves otherwise
+
+    @property
+    def browser(self):
+        return self.rt.browser
+
+    @property
+    def settings(self) -> Settings:
+        return self.rt.settings
+
+    @property
+    def mode(self) -> str:
+        return self.rt.mode
+
+    async def page(self):
+        return await self.rt.browser.active_page()
+
+    def mark_secret(self, *argnames: str) -> None:
+        self._secret_args.update(argnames)
+
+    def reveal(self, *argnames: str) -> None:
+        self._secret_args.difference_update(argnames)
+
+    def safe_args(self) -> dict[str, Any]:
+        return {k: ("***" if k in self._secret_args else v) for k, v in self.kwargs.items()}
+
+    def url_hint(self) -> str | None:
+        try:
+            return self.rt.browser.current_url_hint()
+        except Exception:
+            return None
+
+    def wrap(self, text: str, source: str = "page") -> str:
+        return sanitize.wrap_untrusted(text, source, self.settings.max_output_chars)
+
+    async def confirm(self, summary: str, *, risk: str = "high", details: dict | None = None) -> None:
+        """Dynamic confirmation (e.g. password field). SAFE mode asks the human; TRUSTED does not."""
+        if self.rt.mode == "safe":
+            await self.rt.approvals.request("action", summary, risk=risk, details=details or {})
+            self.decision = "approved"
+
+    def emit(self, ev: dict) -> None:
+        self.rt.bus.publish(ev)
+
+    async def check_url(self, url: str) -> str:
+        return await self.rt.authorize_navigation(url)
+
+    def is_sensitive_site(self, url: str) -> bool:
+        from urllib.parse import urlsplit
+        return is_sensitive_host(urlsplit(url).hostname or "")

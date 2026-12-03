@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>MCP Browser Agent — Live View</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<div id="login" class="hidden"><form id="loginForm"><h1>MCP Browser Agent</h1>
+  <p>Paste the access token (or password) shown in the server terminal.</p>
+  <input id="secret" type="password" autocomplete="off" placeholder="token or password" required>
+  <button>Sign in</button><div id="loginErr" class="err"></div></form></div>
+<div id="app" class="hidden">
+  <div id="banner" class="hidden"></div>
+  <header>
+    <span id="modeBadge" class="badge safe">SAFE</span>
+    <span id="status" class="badge">connecting…</span>
+    <span id="urlbar"></span>
+    <span class="spacer"></span>
+    <button id="btnPause">Pause</button>
+    <button id="btnTake">Take over</button>
+    <button id="btnMode">Full Control…</button>
+    <button id="btnStop" class="danger">■ STOP</button>
+  </header>
+  <main>
+    <section id="stageWrap">
+      <div id="tabs"></div>
+      <div id="stage" tabindex="0"><img id="screen" alt="browser view" draggable="false"><div id="cursor" class="hidden"></div></div>
+      <div id="keys"></div>
+    </section>
+    <aside>
+      <nav id="navtabs"></nav>
+      <div id="panel"></div>
+    </aside>
+  </main>
+</div>
+<div id="modal" class="hidden"><div id="modalBox"></div></div>
+<script src="/static/app.js"></script></body></html>

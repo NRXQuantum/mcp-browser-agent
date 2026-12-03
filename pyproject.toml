@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-browser-agent"
+version = "0.1.0"
+description = "Security-first MCP server that lets an AI agent control a sandboxed browser, with an authenticated live view and human takeover."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "mcp-browser-agent contributors" }]
+keywords = ["mcp", "browser", "automation", "playwright", "ai-agent", "security"]
+classifiers = ["License :: OSI Approved :: MIT License", "Programming Language :: Python :: 3", "Topic :: Internet :: WWW/HTTP :: Browsers"]
+dependencies = [
+  "mcp>=1.9,<2",
+  "playwright>=1.45",
+  "starlette>=0.37",
+  "uvicorn>=0.30",
+  "websockets>=12",
+  "pyyaml>=6",
+  "cryptography>=42",
+]
+
+[project.optional-dependencies]
+media = ["Pillow>=10"]
+ocr = ["Pillow>=10", "pytesseract>=0.3.10"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27", "ruff>=0.5"]
+
+[project.urls]
+Homepage = "https://github.com/NRXQuantum/mcp-browser-agent"
+Repository = "https://github.com/NRXQuantum/mcp-browser-agent"
+Issues = "https://github.com/NRXQuantum/mcp-browser-agent/issues"
+
+[project.scripts]
+mcp-browser-agent = "mcp_browser_agent.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_browser_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+[tool.ruff.lint]
+select = ["E9", "F"]
+ignore = ["F401"]

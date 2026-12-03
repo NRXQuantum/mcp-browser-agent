@@ -1,0 +1,368 @@
+"""Authenticated live-view & control API (Starlette). Deny-by-default.
+
+Defences: random token -> HttpOnly SameSite=Strict session cookie, Host allow-list (DNS-rebinding),
+Origin check on every state-changing request and WebSocket (CSRF / cross-site WS hijacking), per-IP rate
+limiting + login lockout, strict CSP, no CORS, JSON-only control API.
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import hmac
+import json
+import secrets
+import time
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from ..runtime import Runtime
+
+STATIC = Path(__file__).parent / "static"
+COOKIE = "mba_session"
+SESSION_TTL = 8 * 3600
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+SEC_HEADERS = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+               "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin",
+               "Cross-Origin-Opener-Policy": "same-origin", "Permissions-Policy": "camera=(), microphone=(), geolocation=()"}
+
+
+class Auth:
+    def __init__(self, token: str, password: str | None):
+        self.token, self.password = token, password
+        self.sessions: dict[str, float] = {}
+        self.fails: dict[str, list[float]] = collections.defaultdict(list)
+
+    def locked(self, ip: str) -> bool:
+        now = time.time()
+        self.fails[ip] = [t for t in self.fails[ip] if now - t < 300]
+        return len(self.fails[ip]) >= 8
+
+    def login(self, secret: str, ip: str) -> str | None:
+        if self.locked(ip):
+            return None
+        ok = hmac.compare_digest(secret.encode(), self.token.encode())
+        if self.password:
+            ok = ok or hmac.compare_digest(secret.encode(), self.password.encode())
+        if not ok:
+            self.fails[ip].append(time.time())
+            return None
+        sid = secrets.token_urlsafe(32)
+        self.sessions[sid] = time.time() + SESSION_TTL
+        return sid
+
+    def valid(self, sid: str | None) -> bool:
+        exp = self.sessions.get(sid or "")
+        if exp and exp > time.time():
+            return True
+        self.sessions.pop(sid or "", None)
+        return False
+
+    def check_bearer(self, header: str | None) -> bool:
+        if not header or not header.lower().startswith("bearer "):
+            return False
+        return hmac.compare_digest(header[7:].strip().encode(), self.token.encode())
+
+
+class RateLimiter:
+    def __init__(self, per_min: int):
+        self.per_min = per_min
+        self.hits: dict[str, collections.deque] = collections.defaultdict(collections.deque)
+
+    def allow(self, key: str) -> bool:
+        now, q = time.time(), self.hits[key]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= self.per_min:
+            return False
+        q.append(now)
+        return True
+
+
+def allowed_hosts(rt: Runtime, port: int) -> set[str]:
+    s = rt.settings
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}", f"{s.host}:{port}"}
+    hosts |= {h.lower() for h in s.allowed_hosts}
+    return hosts
+
+
+class Guard:
+    """Pure-ASGI middleware: Host allow-list, Origin check, rate limit, security headers."""
+
+    def __init__(self, app, rt: Runtime, auth: Auth, port: int, tls: bool):
+        self.app, self.rt, self.auth, self.tls = app, rt, auth, tls
+        self.hosts = allowed_hosts(rt, port)
+        scheme = "https" if tls else "http"
+        self.origins = {f"{scheme}://{h}" for h in self.hosts} | set(rt.settings.allowed_origins)
+        self.limiter = RateLimiter(rt.settings.rate_limit_per_min)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        hdr = {k.decode().lower(): v.decode("latin1") for k, v in scope["headers"]}
+        ip = (scope.get("client") or ("?", 0))[0]
+        reason = None
+        if hdr.get("host", "").lower() not in self.hosts:
+            reason = "bad host"
+        elif scope["type"] == "websocket" and hdr.get("origin") not in self.origins:
+            reason = "bad origin"
+        elif scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS") and hdr.get("origin") not in self.origins:
+            reason = "bad origin"
+        elif scope["type"] == "http" and not self.limiter.allow(ip):
+            reason = "rate limited"
+        if reason:
+            self.rt.audit.write("web_rejected", reason=reason, ip=ip, path=scope.get("path"))
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            body = json.dumps({"error": reason}).encode()
+            code = 429 if reason == "rate limited" else 403
+            await send({"type": "http.response.start", "status": code, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        async def send_h(msg):
+            if msg["type"] == "http.response.start":
+                h = list(msg.get("headers", []))
+                h += [(k.lower().encode(), v.encode()) for k, v in SEC_HEADERS.items()]
+                msg = {**msg, "headers": h}
+            await send(msg)
+        await self.app(scope, receive, send_h)
+
+
+def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
+    def authed(request) -> bool:
+        return auth.valid(request.cookies.get(COOKIE))
+
+    def deny() -> JSONResponse:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    async def static_file(request: Request):
+        name = request.path_params.get("name", "index.html")
+        p = (STATIC / name).resolve()
+        if STATIC.resolve() not in p.parents or not p.is_file():
+            return Response("not found", status_code=404)
+        ct = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css"}.get(p.suffix, "application/octet-stream")
+        return Response(p.read_bytes(), media_type=ct)
+
+    async def healthz(request):
+        return JSONResponse({"ok": True})
+
+    async def login(request: Request):
+        ip = request.client.host if request.client else "?"
+        try:
+            body = await request.json()
+            secret = str(body.get("secret", ""))
+        except Exception:
+            return JSONResponse({"error": "bad request"}, status_code=400)
+        if auth.locked(ip):
+            rt.audit.write("login_locked", ip=ip)
+            return JSONResponse({"error": "too many attempts; try later"}, status_code=429)
+        sid = auth.login(secret, ip)
+        if not sid:
+            rt.audit.write("login_failed", ip=ip)
+            await asyncio.sleep(0.5)
+            return JSONResponse({"error": "invalid credentials"}, status_code=401)
+        rt.audit.write("login_ok", ip=ip)
+        r = JSONResponse({"ok": True})
+        r.set_cookie(COOKIE, sid, httponly=True, samesite="strict", secure=tls, max_age=SESSION_TTL, path="/")
+        return r
+
+    async def logout(request: Request):
+        auth.sessions.pop(request.cookies.get(COOKIE, ""), None)
+        r = JSONResponse({"ok": True})
+        r.delete_cookie(COOKIE, path="/")
+        return r
+
+    def full_state() -> dict:
+        reg = rt.registry
+        return {**rt.snapshot(), "url": rt.browser.current_url_hint() if rt.browser else None,
+                "tabs": rt.browser.tab_info() if rt.browser else [],
+                "approvals": [a.public() for a in rt.approvals.pending.values()],
+                "tools": [{"name": s.name, "group": s.group, "risk": s.risk, "scope": s.scope, "core": s.core,
+                           "enabled": reg.is_enabled(s), "security": s.security, "source": s.source}
+                          for s in sorted(reg.specs.values(), key=lambda s: (s.group, s.name))],
+                "groups": reg.groups(), "enabled_groups": rt.state.data["enabled_groups"],
+                "pending_plugins": reg.pending_plugins, "loaded_plugins": reg.loaded_plugins,
+                "plugin_errors": reg.plugin_errors,
+                "domains": {"allow": sorted(set(rt.settings.allowed_domains) | set(rt.state.data["allow_domains"])),
+                            "deny": sorted(set(rt.settings.blocked_domains) | set(rt.state.data["deny_domains"]))},
+                "viewport": [rt.settings.viewport_width, rt.settings.viewport_height]}
+
+    async def state(request: Request):
+        return JSONResponse(full_state()) if authed(request) else deny()
+
+    async def audit_tail(request: Request):
+        return JSONResponse(rt.audit.tail(150)) if authed(request) else deny()
+
+    async def body_json(request: Request) -> dict:
+        if "application/json" not in request.headers.get("content-type", ""):
+            raise ValueError("JSON required")
+        d = await request.json()
+        if not isinstance(d, dict):
+            raise ValueError("object required")
+        return d
+
+    async def control(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            a = d.get("action")
+            if a == "pause":
+                rt.set_paused(True)
+            elif a == "resume":
+                rt.set_paused(False)
+                if rt.takeover:
+                    rt.set_takeover(False)
+            elif a == "stop":
+                rt.kill()
+            elif a == "rearm":
+                rt.rearm()
+                rt.set_paused(False)
+            elif a == "takeover_on":
+                rt.set_takeover(True)
+            elif a == "takeover_off":
+                rt.set_takeover(False)
+            elif a == "mode":
+                mode = d.get("mode")
+                if mode == "trusted":
+                    if d.get("confirm") != "ENABLE FULL CONTROL":
+                        raise ValueError('type "ENABLE FULL CONTROL" to confirm')
+                    scope = d.get("scope") or ["*"]
+                    if not isinstance(scope, list) or not all(isinstance(x, str) and 0 < len(x) < 200 for x in scope):
+                        raise ValueError("scope must be a list of domain patterns")
+                    rt.set_mode("trusted", scope, who="live_view")
+                elif mode == "safe":
+                    rt.set_mode("safe", who="live_view")
+                else:
+                    raise ValueError("bad mode")
+            else:
+                raise ValueError("unknown action")
+            return JSONResponse({"ok": True, **rt.snapshot()})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def approval(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        ok = rt.approvals.resolve(str(d.get("id")), str(d.get("decision")))
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
+
+    async def tools(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            name, act = str(d.get("name", "")), d.get("action")
+            if act == "enable":
+                rt.registry.enable(name)
+            elif act == "disable":
+                rt.registry.disable(name)
+            else:
+                raise ValueError("bad action")
+            rt.audit.write("tool_enabled" if act == "enable" else "tool_disabled", name=name, via="live_view")
+            rt.on_tools_changed()
+            return JSONResponse({"ok": True})
+        except (ValueError, KeyError) as e:
+            return JSONResponse({"error": f"{e}"}, status_code=400)
+
+    async def plugins(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            f = str(d.get("file", ""))
+            if d.get("action") == "approve":
+                if d.get("sha256") != rt.registry.pending_plugins.get(f):
+                    raise ValueError("hash mismatch: the file changed since you looked at it")
+                rt.registry.approve_plugin(f)
+                rt.audit.write("plugin_approved", file=f, sha256=d.get("sha256"), via="live_view")
+            elif d.get("action") == "revoke":
+                rt.registry.revoke_plugin(f)
+                rt.audit.write("plugin_revoked", file=f, via="live_view")
+            else:
+                raise ValueError("bad action")
+            rt.on_tools_changed()
+            return JSONResponse({"ok": True})
+        except (ValueError, KeyError) as e:
+            return JSONResponse({"error": f"{e}"}, status_code=400)
+
+    async def domains(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            dom = str(d.get("domain", "")).lower().strip()
+            if not dom or len(dom) > 200 or "/" in dom or (dom == "*" and d.get("action") == "allow"):
+                raise ValueError("invalid domain pattern")
+            act = d.get("action")
+            key = {"allow": "allow_domains", "deny": "deny_domains", "remove_allow": "allow_domains", "remove_deny": "deny_domains"}.get(act)
+            if not key:
+                raise ValueError("bad action")
+            (rt.state.add if act in ("allow", "deny") else rt.state.remove)(key, dom)
+            rt.audit.write("domain_policy", action=act, domain=dom, via="live_view")
+            return JSONResponse({"ok": True})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def ws(sock: WebSocket):
+        sid = sock.cookies.get(COOKIE)
+        if not auth.valid(sid):          # Host/Origin were already enforced by Guard
+            await sock.close(code=1008)
+            return
+        await sock.accept()
+        q: asyncio.Queue = asyncio.Queue(maxsize=400)
+        rt.bus.subs.add(q)
+        rt.audit.write("viewer_connected")
+        await rt.browser.viewer_added()
+        limiter = RateLimiter(6000)
+        try:
+            await sock.send_json({"t": "hello", "state": full_state(), "recent": list(rt.bus.recent)[-80:]})
+
+            async def pump():
+                while True:
+                    ev = await q.get()
+                    await sock.send_text(json.dumps(ev))
+
+            async def recv():
+                while True:
+                    m = json.loads(await sock.receive_text())
+                    if not auth.valid(sid):
+                        await sock.close(code=1008)
+                        return
+                    if isinstance(m, dict) and m.get("t") in ("mouse", "key", "text") and limiter.allow("ws"):
+                        await rt.browser.user_input(m)
+            tasks = [asyncio.ensure_future(pump()), asyncio.ensure_future(recv())]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            for t in done:
+                if not t.cancelled():
+                    t.exception()   # consume (client disconnects are normal)
+        except (WebSocketDisconnect, json.JSONDecodeError, RuntimeError):
+            pass
+        finally:
+            rt.bus.subs.discard(q)
+            await rt.browser.viewer_removed()
+
+    routes = [
+        Route("/", static_file), Route("/static/{name}", static_file), Route("/healthz", healthz),
+        Route("/api/login", login, methods=["POST"]), Route("/api/logout", logout, methods=["POST"]),
+        Route("/api/state", state), Route("/api/audit", audit_tail),
+        Route("/api/control", control, methods=["POST"]), Route("/api/approval", approval, methods=["POST"]),
+        Route("/api/tools", tools, methods=["POST"]), Route("/api/plugins", plugins, methods=["POST"]),
+        Route("/api/domains", domains, methods=["POST"]), WebSocketRoute("/ws", ws),
+    ]
+    app = Starlette(routes=routes)
+    return Guard(app, rt, auth, port, tls)  # type: ignore[return-value]

@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+# runtime data: never commit
+audit.jsonl
+state.json
+*.key
+*.pem
+profiles/
+downloads/
+cookie-exports/
+config.yaml
+.env

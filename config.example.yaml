@@ -1,0 +1,21 @@
+# Copy to config.yaml and run:  mcp-browser-agent serve --config config.yaml
+# Precedence: defaults < this file < env vars (MBA_<KEY>) < CLI flags.
+host: 127.0.0.1          # live-view bind address. Non-loopback => TLS (self-signed) is forced.
+port: 8765               # live-view port  (CLI --port, env MBA_PORT)
+transport: stdio         # stdio | streamable-http
+mcp_port: 8766           # only for streamable-http (always bound to 127.0.0.1, bearer token required)
+mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit opt-in)
+trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
+headless: true
+# profile: work          # named persistent sandbox profile (default: ephemeral, deleted on exit)
+# cdp_url: http://127.0.0.1:9222   # remote Chromium; a NEW isolated context is created
+# browser_path: /usr/bin/chromium  # custom Chromium (Termux: use `command -v chromium-browser`)
+# Termux launcher notes: scripts/termux-install.sh + scripts/termux-run.sh start
+# Chromium and the agent together over CDP and stop both on exit.
+allow_localhost: false   # true = browser may open loopback dev servers (never the live-view port)
+allowed_domains: []      # pre-approved: "example.com" (exact) or "*.example.com"
+blocked_domains: []
+enabled_tools: []        # optional tools/groups to enable at startup, e.g. [cookies, forms, downloads]
+approval_timeout: 120    # seconds before an unanswered approval is DENIED
+max_download_mb: 100
+# Secrets: never put token/password here. Use env MBA_TOKEN / MBA_PASSWORD.

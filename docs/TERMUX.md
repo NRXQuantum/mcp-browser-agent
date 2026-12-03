@@ -1,0 +1,186 @@
+# Termux / Android (supported)
+
+This page covers the **native Termux** setup. One installer prepares
+Python, Chromium and every Python dependency; one launcher starts the
+headless Chromium **and** the agent together and ties their lifetimes.
+
+Verified on Android 7.1.2 / armv7 (1 GB RAM + swap) and on Android 10+
+arm64. Supported ABIs:
+`aarch64` (arm64-v8a), `armv7l`/`arm` (armeabi-v7a), `x86_64`, `i686`.
+You need roughly **1.5 GB of free storage** (1 GB minimum); Chromium is
+the large part. Android 10+ with arm64 and 2 GB+ RAM is the comfortable target.
+
+## One-command install
+
+Inside Termux, paste one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | bash
+```
+
+It downloads the latest source, installs Python/Chromium/prebuilt wheels,
+sets up the environment and starts Chromium + the agent. Re-running it is
+safe. Add `--no-run` to install only:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | bash -s -- --no-run
+```
+
+If you already have a copy of this repository, use the local installer
+instead (no download):
+
+```bash
+cd /path/to/mcp-browser-agent
+bash scripts/termux-install.sh
+```
+
+A standalone copy of `termux-install.sh` can also be pointed at a source:
+
+```bash
+bash termux-install.sh --source /storage/emulated/0/AI3/mcp-browser-agent
+```
+
+What it does:
+
+1. `pkg update`, adds `x11-repo` (Chromium) and `tur-repo` (prebuilt
+   Python wheels).
+2. Installs `python`, `nodejs`, `git`, `curl`, `clang`, `make`,
+   `chromium`, `python-cryptography`, `python-greenlet`,
+   `python-rpds-py` when the mirror provides them. Packages use
+   `--no-install-recommends`; Playwright for Python comes from pip (the
+   Termux `playwright` package would pull Firefox + FFmpeg).
+3. Copies the source to `~/mcp-browser-agent` (unless `--dir` is given),
+   creates a venv **with system site packages** so the prebuilt Termux
+   wheels are reused (no multi-hour Rust builds on the phone).
+4. Installs `pydantic-core` from a prebuilt Android wheel
+   (`Eutalix/android-pydantic-core`, covers arm64-v8a / armeabi-v7a /
+   x86 / x86_64) and pins the matching `pydantic`. If no wheel matches,
+   it falls back to a Rust source build.
+5. Adds the Playwright environment to `~/.bashrc`, creates
+   `$PREFIX/bin/mcp-browser-agent-termux`, and keeps an existing
+   `config.yaml` untouched.
+6. Verifies every import and prints the next command.
+
+Options: `--source PATH`, `--dir PATH`, `--no-browser`, `--yes`.
+Re-running the installer is safe and upgrades the environment.
+
+> **Why not `python -m playwright install chromium`?** Playwright publishes
+> no Android browser build. This project uses the Termux `chromium`
+> package instead; Playwright speaks CDP to it, so the whole Playwright API
+> still works (snapshots, clicks, screencast, downloads, …).
+
+## One command = browser + agent
+
+```bash
+mcp-browser-agent-termux
+```
+
+That single command:
+
+1. starts a headless Chromium with remote debugging on a random loopback
+   port (an ephemeral profile under `$MBA_HOME`);
+2. starts `mcp-browser-agent serve` against it over CDP;
+3. prints the authenticated live-view URL (and opens it in the Android
+   browser when run from an interactive terminal);
+4. **stops both together** — Ctrl+C, closing the terminal, the agent
+   exiting, or Chromium dying all tear down the other side.
+
+Default transport is **streamable-http** on `127.0.0.1:8766` (bearer
+token = the token in the live-view URL), because there is no MCP client
+on stdin in a plain terminal. Use `--transport stdio` when an MCP client
+launches the command.
+
+Handy options (everything else is passed to `serve`):
+
+```bash
+mcp-browser-agent-termux --open                 # open live view
+mcp-browser-agent-termux --no-open              # never open it
+mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
+mcp-browser-agent-termux --port 8765 --mcp-port 8766
+mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
+mcp-browser-agent-termux --transport stdio
+mcp-browser-agent-termux --enable-tools cookies,forms
+```
+
+Environment knobs for the launcher:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MBA_CHROMIUM_BIN` | auto-detect | Chromium executable |
+| `MBA_CHROME_PROFILE` | ephemeral | persistent Chrome profile directory |
+| `MBA_CHROMIUM_NO_SANDBOX` | `1` | set `0` to keep Chromium's sandbox |
+| `MBA_HOME` | `~/.local/share/mcp-browser-agent` | data/audit/downloads |
+
+If you prefer the agent to launch Chromium itself (Playwright-managed),
+the core also auto-detects the Termux `chromium-browser`/`chromium`
+binary when neither `cdp_url` nor `browser_path` is set, adds
+`--disable-dev-shm-usage`, and passes `--no-sandbox` by default
+(`MBA_CHROMIUM_NO_SANDBOX=0` keeps the sandbox):
+
+```bash
+export PLAYWRIGHT_NODEJS_PATH="$PREFIX/bin/node"
+mcp-browser-agent serve --browser-path "$(command -v chromium-browser)"
+```
+
+## Remote MCP / live view
+
+Keep the loopback bind and tunnel it. For example, with an MCP client that
+needs a public HTTPS endpoint:
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8766 \
+  --http-host-header localhost:8766
+```
+
+Send `Authorization: Bearer <token>` on `/mcp`. The token is the one in
+the printed live-view URL. For the live view itself use an SSH/Cloudflare
+tunnel and open the `#token=…` URL; never expose port 8765 publicly
+without TLS (binding to a non-loopback host forces a self-signed
+certificate; add `--allowed-host` for the proxy hostname).
+
+## Autostart with Termux:Boot (optional)
+
+```bash
+mkdir -p ~/.termux/boot
+cat > ~/.termux/boot/start-mcp-browser-agent <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+termux-wake-lock
+exec mcp-browser-agent-termux --no-open
+EOF
+chmod +x ~/.termux/boot/start-mcp-browser-agent
+```
+
+## Troubleshooting
+
+* **Chromium exits immediately / "No usable sandbox"** — the launcher
+  already passes `--no-sandbox` on Android. If you disabled it with
+  `MBA_CHROMIUM_NO_SANDBOX=0`, re-enable it. Check
+  `~/.local/share/mcp-browser-agent/chromium.log`.
+* **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
+  the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
+* **`pydantic_core` import error after `pkg upgrade python`** — the
+  prebuilt wheel tracks one Python minor version. Re-run
+  `bash scripts/termux-install.sh`; it fetches the wheel for the new
+  Python and pins the matching pydantic. The installer never compiles
+  pydantic-core unless no wheel exists, and it refuses the ~1.2 GB Rust
+  build when storage is short.
+* **Out of memory on old phones** — Chromium is heavy. Close other apps,
+  add swap/zram (a 512 MB swap file was enough for a 1 GB armv7 phone),
+  use a 64-bit device, or run the agent on a PC/VPS and point it at a
+  remote Chromium with `--no-browser --cdp-url`.
+* **armv7 has no Chromium in the main repo** — the installer adds
+  `x11-repo` first; `chromium` is published there for armv7.
+* **`/storage` source is not executable** — that is expected. The
+  installer copies the tree to `~/mcp-browser-agent`; the venv always
+  lives in Termux home.
+
+## Uninstall
+
+```bash
+rm -f "$PREFIX/bin/mcp-browser-agent-termux"
+rm -rf ~/mcp-browser-agent          # or your --dir
+rm -rf ~/.local/share/mcp-browser-agent
+```
+
+`pkg uninstall chromium python-rpds-py` is optional; other apps may use
+those packages.

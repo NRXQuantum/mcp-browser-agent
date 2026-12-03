@@ -1,0 +1,149 @@
+"""Configuration: defaults < config file (YAML) < environment (MBA_*) < CLI flags."""
+from __future__ import annotations
+
+import os
+import secrets
+import sys
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+
+def default_home() -> Path:
+    if os.environ.get("MBA_HOME"):
+        return Path(os.environ["MBA_HOME"]).expanduser()
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home())) / "mcp-browser-agent"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "mcp-browser-agent"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "mcp-browser-agent"
+
+
+@dataclass
+class Settings:
+    # --- live view / control channel -------------------------------------------------
+    host: str = "127.0.0.1"
+    port: int = 8765
+    allowed_hosts: list[str] = field(default_factory=list)    # extra Host headers accepted
+    allowed_origins: list[str] = field(default_factory=list)  # extra Origins accepted
+    tls_cert: str | None = None
+    tls_key: str | None = None
+    insecure_http_remote: bool = False   # DANGEROUS: plain HTTP on a non-loopback host
+    password: str | None = None          # optional; prefer env MBA_PASSWORD
+    token: str | None = None             # optional fixed token (env MBA_TOKEN); default random
+    rate_limit_per_min: int = 600
+    # --- MCP transport -----------------------------------------------------------------
+    transport: str = "stdio"             # stdio | streamable-http
+    mcp_port: int = 8766
+    # --- permission model --------------------------------------------------------------
+    mode: str = "safe"                   # safe | trusted
+    trusted_scope: list[str] = field(default_factory=lambda: ["*"])  # domains in Full Control
+    allowed_domains: list[str] = field(default_factory=list)
+    blocked_domains: list[str] = field(default_factory=list)
+    allow_localhost: bool = False        # permit loopback targets (dev servers)
+    approval_timeout: int = 120
+    # --- browser -----------------------------------------------------------------------
+    headless: bool = True
+    profile: str | None = None           # named persistent sandbox profile
+    cdp_url: str | None = None           # connect to a remote Chromium (new isolated context)
+    browser_path: str | None = None      # custom Chromium executable (e.g. Termux)
+    proxy: str | None = None
+    viewport_width: int = 1280
+    viewport_height: int = 800
+    default_search_engine: str = "duckduckgo"
+    # --- tools / plugins / downloads -----------------------------------------------------
+    enabled_tools: list[str] = field(default_factory=list)  # tool names or group names
+    plugins_dir: str | None = None
+    max_download_mb: int = 100
+    allow_risky_downloads: bool = False  # still blocks executables unless true
+    max_output_chars: int = 20000
+    # --- paths ---------------------------------------------------------------------------
+    home: str = ""
+    audit_log: str = ""
+
+    def __post_init__(self) -> None:
+        self.home = self.home or str(default_home())
+        self.audit_log = self.audit_log or str(Path(self.home) / "audit.jsonl")
+        self.plugins_dir = self.plugins_dir or str(Path(self.home) / "plugins")
+        if self.mode not in ("safe", "trusted"):
+            raise ValueError("mode must be 'safe' or 'trusted'")
+        if self.transport not in ("stdio", "streamable-http"):
+            raise ValueError("transport must be stdio or streamable-http")
+
+    # derived paths
+    @property
+    def downloads_dir(self) -> Path:
+        return Path(self.home) / "downloads"
+
+    @property
+    def uploads_dir(self) -> Path:
+        return Path(self.home) / "uploads"
+
+    @property
+    def data_dir(self) -> Path:
+        return Path(self.home) / "data"
+
+    @property
+    def is_loopback_bind(self) -> bool:
+        return self.host in ("127.0.0.1", "localhost", "::1")
+
+    @property
+    def tls_enabled(self) -> bool:
+        return bool(self.tls_cert and self.tls_key) or not self.is_loopback_bind and not self.insecure_http_remote
+
+    def prepare_dirs(self) -> None:
+        for p in (self.home, self.downloads_dir, self.uploads_dir, self.data_dir, self.plugins_dir):
+            Path(p).mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(p, 0o700)
+            except OSError:
+                pass
+
+    def public_dict(self) -> dict[str, Any]:
+        d = {k: getattr(self, k) for k in (f.name for f in fields(self))}
+        for k in ("password", "token"):
+            d[k] = "***" if d.get(k) else None
+        return d
+
+
+_LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools"}
+_BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads"}
+_INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
+         "max_download_mb", "max_output_chars"}
+
+
+def _coerce(name: str, v: Any) -> Any:
+    if name in _LISTS and isinstance(v, str):
+        return [x.strip() for x in v.split(",") if x.strip()]
+    if name in _BOOLS and isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    if name in _INTS and isinstance(v, str):
+        return int(v)
+    return v
+
+
+def load_settings(config_file: str | None = None, cli: dict[str, Any] | None = None) -> Settings:
+    names = {f.name for f in fields(Settings)}
+    merged: dict[str, Any] = {}
+    path = config_file or os.environ.get("MBA_CONFIG")
+    if path:
+        import yaml
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+        unknown = set(data) - names
+        if unknown:
+            raise ValueError(f"unknown config keys: {sorted(unknown)}")
+        merged.update(data)
+    for n in names:
+        env = os.environ.get("MBA_" + n.upper())
+        if env is not None:
+            merged[n] = env
+    for k, v in (cli or {}).items():
+        if v is not None and k in names:
+            merged[k] = v
+    return Settings(**{k: _coerce(k, v) for k, v in merged.items()})
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)

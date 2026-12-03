@@ -1,0 +1,30 @@
+mcp-browser-agent
+Copyright (c) 2026 mcp-browser-agent contributors. Licensed under the MIT License (see LICENSE).
+
+This project uses the following third-party software, installed as dependencies (not vendored).
+No third-party source code has been copied into this repository.
+
+Runtime dependencies
+- mcp (Model Context Protocol Python SDK) - MIT - Copyright (c) Anthropic, PBC
+  https://github.com/modelcontextprotocol/python-sdk
+- Playwright for Python - Apache-2.0 - Copyright (c) Microsoft Corporation
+  https://github.com/microsoft/playwright-python   (downloads Chromium, BSD-3-Clause, (c) The Chromium Authors)
+- Starlette - BSD-3-Clause - Copyright (c) Encode OSS Ltd.   https://github.com/encode/starlette
+- Uvicorn - BSD-3-Clause - Copyright (c) Encode OSS Ltd.   https://github.com/encode/uvicorn
+- websockets - BSD-3-Clause - Copyright (c) Aymeric Augustin and contributors   https://github.com/python-websockets/websockets
+- PyYAML - MIT - Copyright (c) Kirill Simonov   https://github.com/yaml/pyyaml
+- cryptography - Apache-2.0 OR BSD-3-Clause - Copyright (c) Python Cryptographic Authority   https://github.com/pyca/cryptography
+
+Optional extras
+- Pillow - MIT-CMU (HPND) - Copyright (c) Jeffrey A. Clark and contributors   https://github.com/python-pillow/Pillow
+- pytesseract - Apache-2.0 - Copyright (c) Samuel Hoffstaetter   https://github.com/madmaze/pytesseract
+  (requires the separate Tesseract OCR binary, Apache-2.0, https://github.com/tesseract-ocr/tesseract)
+
+Development only
+- pytest (MIT), pytest-asyncio (Apache-2.0), httpx (BSD-3-Clause), ruff (MIT)
+
+Design inspiration (ideas only, no code copied)
+- microsoft/playwright-mcp - Apache-2.0 - accessibility-snapshot / ref based interaction model
+- browser-use/browser-use - MIT - agent-oriented element indexing
+- Chrome DevTools Protocol screencast - used for the live view
+Please verify licenses of exact dependency versions you ship with `pip-licenses` before redistribution.

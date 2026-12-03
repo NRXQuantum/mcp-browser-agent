@@ -1,0 +1,241 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# mcp-browser-agent — combined Termux launcher.
+#
+# One command starts BOTH the headless Chromium and the agent, and ties their
+# lifetimes together: stop the launcher (Ctrl+C), the agent, or Chromium and
+# the other one is stopped too.
+#
+#   mcp-browser-agent-termux                 # live view + MCP over HTTP
+#   mcp-browser-agent-termux --open          # also open the live view
+#   mcp-browser-agent-termux --transport stdio
+#   mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
+#
+# Everything that is not a launcher option is passed to `mcp-browser-agent serve`.
+set -uo pipefail
+
+C_RESET='\033[0m'; C_BLUE='\033[1;34m'; C_GREEN='\033[1;32m'
+C_YELLOW='\033[1;33m'; C_RED='\033[1;31m'
+log()  { printf "${C_BLUE}[*]${C_RESET} %s\n" "$*" >&2; }
+ok()   { printf "${C_GREEN}[ok]${C_RESET} %s\n" "$*" >&2; }
+warn() { printf "${C_YELLOW}[!]${C_RESET} %s\n" "$*" >&2; }
+die()  { printf "${C_RED}[x]${C_RESET} %s\n" "$*" >&2; exit 1; }
+
+usage() {
+  cat >&2 <<'EOF'
+Combined Termux launcher for mcp-browser-agent
+
+  mcp-browser-agent-termux [launcher options] [serve options]
+
+Launcher options:
+  --open            open the live view in the Android browser
+  --no-open         never open it (default when stdout is not a terminal)
+  --no-browser      do not start Chromium (requires --cdp-url)
+  --cdp-url URL     use an already-running Chromium (skips launching one)
+  -h, --help        show this help
+
+Everything else is passed to `mcp-browser-agent serve`, e.g.:
+  --port 8765  --mcp-port 8766  --transport streamable-http|stdio
+  --trusted  --allowed-domain example.com  --enable-tools cookies,forms
+
+Default transport is streamable-http (single terminal, no MCP client needed
+on stdin). Use --transport stdio when an MCP client launches this command.
+EOF
+}
+
+SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
+SCRIPT_DIR=$(cd "$(dirname "$SELF")" && pwd)
+REPO_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+AGENT="$REPO_DIR/.venv/bin/mcp-browser-agent"
+[ -x "$AGENT" ] || die "Agent not installed. Run: bash $REPO_DIR/scripts/termux-install.sh"
+
+export PLAYWRIGHT_NODEJS_PATH="${PLAYWRIGHT_NODEJS_PATH:-$(command -v node 2>/dev/null || true)}"
+[ -n "$PLAYWRIGHT_NODEJS_PATH" ] || die "node not found. Run: pkg install nodejs"
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-0}"
+export MBA_HOME="${MBA_HOME:-$HOME/.local/share/mcp-browser-agent}"
+mkdir -p "$MBA_HOME" 2>/dev/null || true
+AGENT_LOG="$MBA_HOME/agent.log"
+CHROME_LOG="$MBA_HOME/chromium.log"
+: > "$AGENT_LOG"
+
+# ---------------------------------------------------------------- arguments
+ARGS=()
+OPEN_LIVE=auto
+START_BROWSER=1
+EXTERNAL_CDP=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --open)        OPEN_LIVE=1; shift ;;
+    --no-open)     OPEN_LIVE=0; shift ;;
+    --no-browser)  START_BROWSER=0; shift ;;
+    --cdp-url)     [ $# -ge 2 ] || die "--cdp-url needs a URL"
+                   EXTERNAL_CDP="$2"; START_BROWSER=0; ARGS+=("--cdp-url" "$2"); shift 2 ;;
+    --cdp-url=*)   EXTERNAL_CDP="${1#*=}"; START_BROWSER=0; ARGS+=("$1"); shift ;;
+    --browser-path)   [ $# -ge 2 ] || die "--browser-path needs a path"
+                      START_BROWSER=0; ARGS+=("--browser-path" "$2"); shift 2 ;;
+    --browser-path=*) START_BROWSER=0; ARGS+=("$1"); shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *)             ARGS+=("$1"); shift ;;
+  esac
+done
+
+has_arg() {
+  local needle="$1"; shift
+  local a
+  for a in "${ARGS[@]+"${ARGS[@]}"}"; do
+    [ "$a" = "$needle" ] && return 0
+    case "$a" in "$needle"=*) return 0 ;; esac
+  done
+  return 1
+}
+
+get_arg() {
+  local needle="$1"; shift
+  local i
+  for ((i = 0; i < ${#ARGS[@]}; i++)); do
+    [ "${ARGS[$i]}" = "$needle" ] && { printf '%s' "${ARGS[$((i + 1))]:-}"; return 0; }
+    case "${ARGS[$i]}" in "$needle"=*) printf '%s' "${ARGS[$i]#*=}"; return 0 ;; esac
+  done
+  return 1
+}
+
+# Defaults (all overridable by the caller).
+if ! has_arg --transport; then
+  ARGS+=(--transport streamable-http)
+fi
+TRANSPORT=$(get_arg --transport 2>/dev/null || printf 'streamable-http')
+if [ "$TRANSPORT" = "streamable-http" ] && ! has_arg --mcp-port; then
+  ARGS+=(--mcp-port 8766)
+fi
+if ! has_arg --port; then
+  ARGS+=(--port 8765)
+fi
+if ! has_arg --config && [ -f "$REPO_DIR/config.yaml" ]; then
+  ARGS+=(--config "$REPO_DIR/config.yaml")
+fi
+
+if [ "$START_BROWSER" = 0 ] && [ -z "$EXTERNAL_CDP" ] && ! has_arg --browser-path; then
+  die "--no-browser requires --cdp-url URL (or pass --browser-path)"
+fi
+
+# ---------------------------------------------------------------- lifecycle
+AGENT_PID=""; CHROME_PID=""; URL_PID=""; PROFILE=""; CLEAN_PROFILE=0
+cleanup() {
+  trap - EXIT INT TERM
+  [ -n "$URL_PID" ] && kill "$URL_PID" 2>/dev/null
+  if [ -n "$AGENT_PID" ] && kill -0 "$AGENT_PID" 2>/dev/null; then
+    kill -TERM "$AGENT_PID" 2>/dev/null
+    for _ in $(seq 1 20); do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL "$AGENT_PID" 2>/dev/null
+  fi
+  [ -n "$AGENT_PID" ] && wait "$AGENT_PID" 2>/dev/null
+  if [ -n "$CHROME_PID" ] && kill -0 "$CHROME_PID" 2>/dev/null; then
+    kill -TERM "$CHROME_PID" 2>/dev/null
+    for _ in $(seq 1 20); do kill -0 "$CHROME_PID" 2>/dev/null || break; sleep 0.25; done
+    kill -KILL "$CHROME_PID" 2>/dev/null
+  fi
+  [ -n "$CHROME_PID" ] && wait "$CHROME_PID" 2>/dev/null
+  [ "$CLEAN_PROFILE" = 1 ] && [ -n "$PROFILE" ] && rm -rf "$PROFILE" 2>/dev/null
+  command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null
+
+# ---------------------------------------------------------------- Chromium
+if [ "$START_BROWSER" = 1 ]; then
+  CHROME_BIN="${MBA_CHROMIUM_BIN:-}"
+  if [ -z "$CHROME_BIN" ]; then
+    CHROME_BIN=$(command -v chromium-browser 2>/dev/null || command -v chromium 2>/dev/null || true)
+  fi
+  [ -n "$CHROME_BIN" ] || die "Chromium not found. Run: pkg install x11-repo && pkg update && pkg install chromium"
+
+  if [ -n "${MBA_CHROME_PROFILE:-}" ]; then
+    PROFILE="$MBA_CHROME_PROFILE"
+  else
+    PROFILE="$MBA_HOME/chromium-profile-$$"
+    CLEAN_PROFILE=1
+  fi
+  mkdir -p "$PROFILE" || die "cannot create Chrome profile: $PROFILE"
+
+  CHROME_FLAGS=(
+    --headless
+    --disable-gpu
+    --disable-dev-shm-usage
+    --disable-software-rasterizer
+    --no-first-run
+    --no-default-browser-check
+    --remote-debugging-port=0
+    --remote-debugging-address=127.0.0.1
+    --user-data-dir="$PROFILE"
+    about:blank
+  )
+  # Android's bionic/seccomp layer makes the Chromium sandbox unreliable on
+  # many devices. The agent still runs inside the Android app sandbox.
+  if [ "${MBA_CHROMIUM_NO_SANDBOX:-1}" != "0" ]; then
+    CHROME_FLAGS=(--no-sandbox "${CHROME_FLAGS[@]}")
+  fi
+
+  log "Starting Chromium ..."
+  "$CHROME_BIN" "${CHROME_FLAGS[@]}" >"$CHROME_LOG" 2>&1 &
+  CHROME_PID=$!
+  for _ in $(seq 1 60); do
+    [ -f "$PROFILE/DevToolsActivePort" ] && break
+    if ! kill -0 "$CHROME_PID" 2>/dev/null; then
+      tail -n 30 "$CHROME_LOG" >&2 2>/dev/null || true
+      die "Chromium exited during startup (see $CHROME_LOG)"
+    fi
+    sleep 1
+  done
+  if [ ! -f "$PROFILE/DevToolsActivePort" ]; then
+    tail -n 30 "$CHROME_LOG" >&2 2>/dev/null || true
+    die "Chromium did not expose its DevTools port (see $CHROME_LOG)"
+  fi
+  CDP_PORT=$(head -n 1 "$PROFILE/DevToolsActivePort")
+  [ -n "$CDP_PORT" ] || die "could not read the Chromium DevTools port"
+  export MBA_CDP_URL="http://127.0.0.1:$CDP_PORT"
+  ok "Chromium ready (CDP on 127.0.0.1:$CDP_PORT)"
+else
+  [ -n "$EXTERNAL_CDP" ] && export MBA_CDP_URL="$EXTERNAL_CDP"
+  log "Using existing Chromium at ${MBA_CDP_URL:-<playwright-managed>}"
+fi
+
+# ---------------------------------------------------------------- agent
+log "Starting the agent ..."
+# <&0 is explicit: an asynchronous command would otherwise get /dev/null as
+# stdin, which would break the MCP stdio transport.
+"$AGENT" "${ARGS[@]}" <&0 2> >(tee -a "$AGENT_LOG" >&2) &
+AGENT_PID=$!
+
+if [ "$OPEN_LIVE" = auto ]; then
+  if [ -t 1 ] && command -v termux-open-url >/dev/null 2>&1; then OPEN_LIVE=1; else OPEN_LIVE=0; fi
+fi
+(
+  LIVE_URL=""
+  for _ in $(seq 1 120); do
+    LIVE_URL=$(grep -o 'http[^ ]*#token=[A-Za-z0-9_-]*' "$AGENT_LOG" 2>/dev/null | tail -n 1)
+    [ -n "$LIVE_URL" ] && break
+    kill -0 "$AGENT_PID" 2>/dev/null || exit 0
+    sleep 1
+  done
+  if [ -n "$LIVE_URL" ]; then
+    log "Live view: $LIVE_URL"
+    log "MCP endpoint: http://127.0.0.1:$(get_arg --mcp-port 2>/dev/null || echo 8766)/mcp  (Bearer token is in the live-view URL)"
+    if [ "$OPEN_LIVE" = 1 ]; then
+      termux-open-url "$LIVE_URL" >/dev/null 2>&1 || true
+    fi
+  fi
+) &
+URL_PID=$!
+
+if [ -n "$CHROME_PID" ]; then
+  # wait -n reaps the first child that exits (a plain kill -0 loop would
+  # spin forever on the zombie). Then the trap stops the survivor.
+  wait -n "$AGENT_PID" "$CHROME_PID" 2>/dev/null
+  if kill -0 "$AGENT_PID" 2>/dev/null; then
+    log "Chromium stopped; stopping the agent."
+  else
+    log "Agent stopped; stopping Chromium."
+  fi
+else
+  wait "$AGENT_PID" 2>/dev/null
+fi
+exit 0
