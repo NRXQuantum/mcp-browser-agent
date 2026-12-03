@@ -1,0 +1,45 @@
+name: Installers
+
+on:
+  push:
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - "scripts/termux-install.sh"
+      - "scripts/termux-run.sh"
+      - ".github/workflows/installers.yml"
+  pull_request:
+    paths:
+      - "install.sh"
+      - "install.ps1"
+      - "scripts/termux-install.sh"
+      - "scripts/termux-run.sh"
+
+jobs:
+  unix-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax
+        run: |
+          bash -n install.sh
+          bash -n scripts/termux-install.sh
+          bash -n scripts/termux-run.sh
+          echo "Bash syntax OK"
+
+  windows-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $path = (Resolve-Path ./install.ps1).Path
+          $errors = $null
+          $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          Write-Host "install.ps1 syntax OK"
