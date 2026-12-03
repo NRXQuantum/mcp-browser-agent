@@ -89,4 +89,6 @@ def test_refuses_plain_http_remote_without_flag_uses_tls(home):
 async def test_non_loopback_bind_generates_self_signed_tls(home):
     from mcp_browser_agent.tls import ensure_self_signed
     cert, key = ensure_self_signed(home, "192.0.2.10")
-    assert oct(os.stat(key).st_mode)[-3:] == "600" and b"BEGIN CERTIFICATE" in open(cert, "rb").read()
+    if os.name != "nt":  # Windows only tracks the read-only bit
+        assert oct(os.stat(key).st_mode)[-3:] == "600"
+    assert b"BEGIN CERTIFICATE" in open(cert, "rb").read()

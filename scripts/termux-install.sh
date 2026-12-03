@@ -59,6 +59,11 @@ while [ $# -gt 0 ]; do
 done
 
 # ---------------------------------------------------------------- sanity
+if [ -z "${PREFIX:-}" ] && [ -d /data/data/com.termux/files/usr ]; then
+  PREFIX=/data/data/com.termux/files/usr
+  export PREFIX
+fi
+PATH="$PREFIX/bin:$PATH"; export PATH
 if [ -z "${PREFIX:-}" ]; then
   die "This script must run inside Termux (not a normal Linux shell)."
 fi
@@ -294,7 +299,13 @@ fi
 
 # ---------------------------------------------------------------- project + deps
 log "Installing mcp-browser-agent and its dependencies ..."
-python -m pip install --disable-pip-version-check -e . || die "pip install -e . failed"
+# Reuse the pre-installed hatchling: build isolation otherwise re-downloads it
+# on every run, which fails on a flaky phone connection even when the package
+# is already installed. Fall back to the normal path if that is not enough.
+if ! python -m pip install --disable-pip-version-check --no-build-isolation -e .; then
+  warn "editable install failed without build isolation; retrying with build isolation ..."
+  python -m pip install --disable-pip-version-check -e . || die "pip install -e . failed"
+fi
 
 log "Verifying imports ..."
 python - <<'PY' || die "the installed package failed to import"

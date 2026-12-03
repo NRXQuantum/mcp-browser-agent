@@ -1,6 +1,7 @@
 """End-to-end: real Chromium against a local fixture site. Covers SAFE vs FULL CONTROL behaviour."""
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -242,7 +243,8 @@ async def test_cookie_values_hidden_and_export_private(trusted_env, site):
     assert "topsecret" not in Path(rt.settings.audit_log).read_text()
     r = await call(rt, "export_cookies")
     f = Path(r.split("to ")[1])
-    assert oct(f.stat().st_mode)[-3:] == "600"
+    if os.name != "nt":  # Windows only tracks the read-only bit
+        assert oct(f.stat().st_mode)[-3:] == "600"
     with pytest.raises(ToolError):
         await call(rt, "import_cookies", filename="../../etc/passwd")
 

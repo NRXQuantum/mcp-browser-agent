@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -76,7 +77,8 @@ def test_audit_redaction_and_chain(tmp_path):
     p.write_text("\n".join(lines) + "\n")
     ok, msg = audit.verify(p)
     assert not ok and "modified" in msg
-    assert oct(p.stat().st_mode)[-3:] == "600"
+    if os.name != "nt":  # Windows only tracks the read-only bit
+        assert oct(p.stat().st_mode)[-3:] == "600"
 
 
 @pytest.mark.parametrize("name,blocked", [("a.exe", True), ("invoice.pdf.exe", True), ("x.SH", True), ("run.js", True),

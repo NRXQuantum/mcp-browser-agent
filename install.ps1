@@ -119,8 +119,13 @@ if (-not (Test-Path $vpy)) {
 }
 & $vpy -m pip install --disable-pip-version-check --quiet --upgrade pip 2>$null
 Write-Step "Installing mcp-browser-agent and its dependencies ..."
-& $vpy -m pip install --disable-pip-version-check -e $Dir
-if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed" }
+& $vpy -m pip install --disable-pip-version-check --quiet "hatchling>=1" 2>$null
+& $vpy -m pip install --disable-pip-version-check --no-build-isolation -e $Dir
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn "editable install failed without build isolation; retrying with build isolation ..."
+    & $vpy -m pip install --disable-pip-version-check -e $Dir
+    if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed" }
+}
 
 if (-not $NoBrowser) {
     Write-Step "Installing Chromium for Playwright ..."

@@ -79,10 +79,24 @@ cleanup() { [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR" 2>/dev/null; }
 trap cleanup EXIT INT TERM
 
 is_termux() {
-  [ -n "${PREFIX:-}" ] || return 1
-  case "$PREFIX" in *com.termux*) return 0 ;; esac
+  if [ -n "${PREFIX:-}" ]; then
+    case "$PREFIX" in *com.termux*) return 0 ;; esac
+  fi
+  # Fallbacks for shells that do not inherit PREFIX (e.g. `su`, some SSH
+  # sessions). Safe on normal Linux: this path only exists on Android.
+  [ -x /data/data/com.termux/files/usr/bin/pkg ] && return 0
+  [ "$(uname -o 2>/dev/null)" = "Android" ] && return 0
   return 1
 }
+
+# Normalise an unusual Termux shell before using pkg/python/node.
+if is_termux; then
+  if [ -z "${PREFIX:-}" ] || [ ! -d "$PREFIX/bin" ]; then
+    PREFIX=/data/data/com.termux/files/usr
+    export PREFIX
+  fi
+  PATH="$PREFIX/bin:$PATH"; export PATH
+fi
 
 # Start after install only when a human is watching (not in CI / cron).
 if [ "$RUN_MODE" = auto ]; then
@@ -219,7 +233,11 @@ fi
 . .venv/bin/activate || die "could not activate the virtualenv"
 python -m pip install --disable-pip-version-check --quiet --upgrade pip >/dev/null 2>&1 || true
 log "Installing mcp-browser-agent and its dependencies ..."
-python -m pip install --disable-pip-version-check -e . || die "pip install -e . failed"
+python -m pip install --disable-pip-version-check --quiet "hatchling>=1" >/dev/null 2>&1 || true
+if ! python -m pip install --disable-pip-version-check --no-build-isolation -e .; then
+  warn "editable install failed without build isolation; retrying with build isolation ..."
+  python -m pip install --disable-pip-version-check -e . || die "pip install -e . failed"
+fi
 
 if [ "$WITH_BROWSER" = 1 ]; then
   log "Installing Chromium for Playwright ..."
