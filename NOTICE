@@ -26,5 +26,9 @@ Development only
 Design inspiration (ideas only, no code copied)
 - microsoft/playwright-mcp - Apache-2.0 - accessibility-snapshot / ref based interaction model
 - browser-use/browser-use - MIT - agent-oriented element indexing
+- puppeteer-extra-plugin-stealth - MIT - Copyright (c) berstend - browser compatibility-patch ideas
+  https://github.com/berstend/puppeteer-extra/tree/master/packages/puppeteer-extra-plugin-stealth
+- patchright - Apache-2.0 - Copyright (c) the patchright contributors - automation-tell/CDP awareness
+  https://github.com/Kaliiiiiiiiii-Vinyzu/patchright
 - Chrome DevTools Protocol screencast - used for the live view
 Please verify licenses of exact dependency versions you ship with `pip-licenses` before redistribution.

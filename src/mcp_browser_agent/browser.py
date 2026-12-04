@@ -65,15 +65,29 @@ def _exe_version(exe: str | None) -> str | None:
         return None
 
 
-# Modest, honest compatibility fixes (own code; ideas from the public puppeteer-extra-plugin-stealth evasion list, MIT,
-# (c) berstend - no code copied). Each patch is a no-op when the browser already behaves like a normal Chrome, so the
-# full "chromium" channel (new headless) is barely touched; the legacy headless shell gets the missing pieces.
+# Compatibility fixes for the obvious automation tells (own code; ideas from the public
+# puppeteer-extra-plugin-stealth list, MIT, (c) berstend, and the patchright project, Apache-2.0;
+# no third-party code copied). Each patch is a no-op when the browser already behaves like normal
+# Chrome, so the full "chromium" channel (new headless) is barely touched.
 STEALTH_JS = """(() => {
   const def = (o, k, v) => { try { Object.defineProperty(o, k, v); } catch (e) {} };
-  if (navigator.webdriver === true) def(Navigator.prototype, 'webdriver', { get: () => false, configurable: true });
+  const nativeToString = Function.prototype.toString;
+  const patched = new WeakSet();
+  const mark = (fn, name) => { try { patched.add(fn); Object.defineProperty(fn, 'name', { value: name, configurable: true }); } catch (e) {} return fn; };
+  try {
+    Function.prototype.toString = mark(function toString() {
+      if (patched.has(this)) return 'function ' + (this.name || '') + '() { [native code] }';
+      return nativeToString.call(this);
+    }, 'toString');
+  } catch (e) {}
+
+  if (navigator.webdriver === true)
+    def(Navigator.prototype, 'webdriver', { get: mark(() => false, 'get webdriver'), configurable: true });
+
   if (!window.chrome) {
     def(window, 'chrome', { value: { app: { isInstalled: false }, runtime: {}, loadTimes() {}, csi() {} }, configurable: true, writable: true });
   }
+
   try {
     if (navigator.plugins.length === 0 && typeof PluginArray !== 'undefined') {
       const mk = (name, desc, fn) => { const p = Object.create(Plugin.prototype);
@@ -85,17 +99,76 @@ STEALTH_JS = """(() => {
       list.forEach((p, i) => def(arr, i, { value: p, enumerable: true }));
       def(arr, 'length', { value: list.length });
       def(arr, 'item', { value: (i) => list[i] || null }); def(arr, 'namedItem', { value: (n) => list.find(p => p.name === n) || null });
-      def(Navigator.prototype, 'plugins', { get: () => arr, configurable: true });
+      def(Navigator.prototype, 'plugins', { get: mark(() => arr, 'get plugins'), configurable: true });
     }
   } catch (e) {}
+
+  try {
+    if (!navigator.languages || navigator.languages.length === 0) {
+      const lang = navigator.language || 'en-US';
+      def(Navigator.prototype, 'languages', { get: mark(() => [lang], 'get languages'), configurable: true });
+    }
+  } catch (e) {}
+
+  // Client hints must agree with the UA we send (Chrome/xxx, not bare Chromium).
+  try {
+    const ua = navigator.userAgent || '';
+    const m = /Chrome\\/(\\d+)/.exec(ua);
+    const uad = navigator.userAgentData;
+    if (m && uad) {
+      const major = m[1], full = major + '.0.0.0';
+      const brands = [
+        { brand: 'Google Chrome', version: major },
+        { brand: 'Chromium', version: major },
+        { brand: 'Not.A/Brand', version: '24' },
+      ];
+      const plat = /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : 'Linux';
+      const proto = Object.getPrototypeOf(uad);
+      def(proto, 'brands', { get: mark(() => brands, 'get brands'), configurable: true });
+      def(proto, 'mobile', { get: mark(() => false, 'get mobile'), configurable: true });
+      def(proto, 'platform', { get: mark(() => plat, 'get platform'), configurable: true });
+      const orig = uad.getHighEntropyValues;
+      if (orig) {
+        const wrapped = mark(function getHighEntropyValues(hints) {
+          return orig.call(this, hints).then((v) => Object.assign({}, v, {
+            brands,
+            fullVersionList: [
+              { brand: 'Google Chrome', version: full },
+              { brand: 'Chromium', version: full },
+              { brand: 'Not.A/Brand', version: '24.0.0.0' },
+            ],
+          }));
+        }, 'getHighEntropyValues');
+        def(uad, 'getHighEntropyValues', { value: wrapped, configurable: true });
+      }
+    }
+  } catch (e) {}
+
+  // Headless Chromium falls back to SwiftShader; report a plausible desktop GPU instead,
+  // but keep a real hardware GPU untouched.
+  try {
+    const glVals = { 37445: 'Google Inc. (Intel)', 37446: 'ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)' };
+    const soft = (r) => typeof r === 'string' && /swiftshader|llvmpipe|software/i.test(r);
+    for (const C of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+      if (!C || !C.prototype.getParameter) continue;
+      const gp = C.prototype.getParameter;
+      def(C.prototype, 'getParameter', { value: mark(function getParameter(p) {
+        const real = gp.apply(this, arguments);
+        if (p === 37446 && soft(real)) return glVals[37446];
+        if (p === 37445 && soft(gp.call(this, 37446))) return glVals[37445];
+        return real;
+      }, 'getParameter'), configurable: true, writable: true });
+    }
+  } catch (e) {}
+
   try {
     const q = navigator.permissions && navigator.permissions.query;
     if (q && typeof Notification !== 'undefined') {
-      navigator.permissions.query = function (d) {
+      navigator.permissions.query = mark(function query(d) {
         return (d && d.name === 'notifications')
           ? Promise.resolve({ state: Notification.permission === 'default' ? 'prompt' : Notification.permission, onchange: null })
           : q.apply(this, arguments);
-      };
+      }, 'query');
     }
   } catch (e) {}
 })();"""

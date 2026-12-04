@@ -163,7 +163,7 @@ Every non-core tool is **disabled by default**. In SAFE mode `high`/`critical` t
 | Tool | Risk | Scope | Parameters | Security-review note |
 |---|---|---|---|---|
 | `clear_cache` — Clear the browser cache. | medium | `session.write` | - | Clears Chromium HTTP cache of the sandbox only. |
-| `clear_history` — Forget the navigation history log. | medium | `session.write` | - | Clears only the agent's own navigation log (not browser history on disk; ephemeral profiles keep none). |
+| `clear_history` — Forget the navigation history log. | medium | `session.write` | - | Clears only the agent's own navigation log (not Chromium's on-disk history). |
 | `clear_site_data` — Wipe cookies, storage and cache for the current site. | high | `session.write` | - | Clears cookies/storage/cache for the CURRENT origin only (logs you out of that site). Approval in SAFE mode. |
 | `get_dialogs` — Recent alert/confirm/prompt dialogs (all auto-handled). | low | `session.read` | - | Dialog texts are page-controlled: untrusted fence. |
 | `set_dialog_policy` — How alert/confirm/prompt dialogs are answered. | medium | `session.write` | `policy: Literal` | Accepting confirm() dialogs can trigger page actions; default is dismiss. |

@@ -37,4 +37,4 @@ The user's real browser profile, cookies, passwords, files, LAN/cloud-metadata e
 * Approvals are answered in the live view only (no terminal prompt), and unanswered requests are denied after `approval_timeout`.
 
 ## Safe configuration summary
-Keep `mode: safe`; bind `127.0.0.1`; reach remote machines via `ssh -L 8765:127.0.0.1:8765 host`; leave `allow_localhost: false` unless you need dev servers; enable only the tool groups you need; keep ephemeral profiles; set `MBA_PASSWORD` if others share the machine; review `audit.jsonl`.
+Keep `mode: safe`; bind `127.0.0.1`; reach remote machines via `ssh -L 8765:127.0.0.1:8765 host`; leave `allow_localhost: false` unless you need dev servers; enable only the tool groups you need; prefer ephemeral profiles (the Termux launcher keeps a persistent profile for bot-check consistency — use `--fresh-profile` to reset it); set `MBA_PASSWORD` if others share the machine; review `audit.jsonl`.

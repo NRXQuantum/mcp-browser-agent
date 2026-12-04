@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **108 passed**, 0 failed |
+| Full pytest suite | **111 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -23,6 +23,24 @@ Node 22, cloudflared installed on the device.
 
 Termux note: this host uses the native system Chromium. Playwright's bundled browser was not downloaded; the audit
 pointed Playwright at the installed Chromium and ran the same suite, so the Python/browser code paths are real.
+
+## Bot checks, CAPTCHAs and search engines
+
+The compatibility patches were measured with a real headless Chromium 158 on this host:
+
+| Check | Result |
+|---|---|
+| `bot.sannysoft.com` WebDriver / Chrome object / plugins / languages | PASS |
+| `bot.sannysoft.com` WebGL vendor/renderer (headless SwiftShader hidden) | PASS |
+| Client-hint brands agree with the Chrome UA | PASS (`Google Chrome`, `Chromium`) |
+| Google search from this carrier IP | **Still `/sorry` "unusual traffic"** even with the patches; the IP/behaviour is the trigger, not a JS tell |
+| DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
+| `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
+
+Google's interstitial is a human-verification challenge, not a fingerprint bug: the project **does not solve or bypass
+it**. `search_fallback` (default on) retries the same query on DuckDuckGo when a search URL lands on a challenge, and the
+live view hands a non-search challenge to the human. A persistent profile (the Termux launcher's default) keeps
+cookies/consent across runs; `--fresh-profile` returns to an ephemeral profile.
 
 ## Platform matrix
 

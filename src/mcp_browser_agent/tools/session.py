@@ -37,7 +37,7 @@ async def set_dialog_policy(ctx, policy: Literal["dismiss", "accept"]) -> str:
 
 
 @tool(group="session", scope="session.write", risk="medium",
-      security="Clears only the agent's own navigation log (not browser history on disk; ephemeral profiles keep none).")
+      security="Clears only the agent's own navigation log (not Chromium's on-disk history).")
 async def clear_history(ctx) -> str:
     """Forget the navigation history log."""
     ctx.browser.history.clear()

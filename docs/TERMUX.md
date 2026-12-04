@@ -93,7 +93,8 @@ mcp-browser-agent-termux
 That single command:
 
 1. starts a headless Chromium with remote debugging on a random loopback
-   port (an ephemeral profile under `$MBA_HOME`);
+   port (a persistent profile under `$MBA_HOME/chromium-profile`; add
+   `--fresh-profile` for a throw-away profile);
 2. starts `mcp-browser-agent serve` against it over CDP;
 3. prints the authenticated live-view URL (and opens it in the Android
    browser when run from an interactive terminal), plus the public MCP URL
@@ -113,6 +114,7 @@ mcp-browser-agent-termux --open                 # open live view
 mcp-browser-agent-termux --no-open              # never open it
 mcp-browser-agent-termux --tunnel               # public MCP quick tunnel
 mcp-browser-agent-termux --tunnel --tunnel-live # public MCP + authenticated live view
+mcp-browser-agent-termux --fresh-profile        # clean throw-away Chromium profile
 mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
 mcp-browser-agent-termux --port 8765 --mcp-port 8766
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
@@ -125,9 +127,22 @@ Environment knobs for the launcher:
 | Variable | Default | Meaning |
 |---|---|---|
 | `MBA_CHROMIUM_BIN` | auto-detect | Chromium executable |
-| `MBA_CHROME_PROFILE` | ephemeral | persistent Chrome profile directory |
+| `MBA_CHROME_PROFILE` | `$MBA_HOME/chromium-profile` | persistent Chrome profile directory |
 | `MBA_CHROMIUM_NO_SANDBOX` | `1` | set `0` to keep Chromium's sandbox |
 | `MBA_HOME` | `~/.local/share/mcp-browser-agent` | data/audit/downloads |
+
+The launcher also copies the Android timezone (`persist.sys.timezone`)
+and locale (`persist.sys.locale`) into `--timezone`/`--locale` unless you
+pass those flags yourself. Keeping the browser's clock/language aligned
+with the phone avoids an easy fingerprint mismatch.
+
+**Search engines.** Google often answers automated searches from a
+mobile/carrier IP with its `/sorry` "unusual traffic" page, even when the
+browser fingerprint is clean. The agent never solves that challenge; with
+`search_fallback` on (default) it retries the same query on DuckDuckGo and
+tells you. DuckDuckGo, Brave and Bing work normally from the same network.
+Use `--no-search-fallback` to disable the retry, or
+`--search-fallback-engine brave` to pick a different fallback.
 
 If you prefer the agent to launch Chromium itself (Playwright-managed),
 the core also auto-detects the Termux `chromium-browser`/`chromium`
@@ -187,6 +202,12 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   `--tunnel` (or `--tunnel --tunnel-live`). The launcher now forwards the
   installer's `--addons`/`--tunnel` flags; if cloudflared is missing it is
   installed automatically, and download/startup errors are printed.
+* **Google shows "unusual traffic" / a reCAPTCHA** — this is Google's
+  decision about the IP/behaviour, not a missing `navigator.webdriver`
+  patch. Solve it yourself in the live view (the agent hands over control)
+  or let `search_fallback` use DuckDuckGo/Brave/Bing. The agent never
+  solves or bypasses a CAPTCHA. A persistent profile (the default) helps
+  because cookies/consent survive restarts.
 * **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
   the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
 * **`pydantic_core` import error after `pkg upgrade python`** — the

@@ -31,6 +31,7 @@ Launcher options:
   --no-open         never open it (default when stdout is not a terminal)
   --no-browser      do not start Chromium (requires --cdp-url)
   --cdp-url URL     use an already-running Chromium (skips launching one)
+  --fresh-profile   start Chromium with a clean throw-away profile
   -h, --help        show this help
 
 Everything else is passed to `mcp-browser-agent serve`, e.g.:
@@ -62,12 +63,14 @@ CHROME_LOG="$MBA_HOME/chromium.log"
 ARGS=()
 OPEN_LIVE=auto
 START_BROWSER=1
+FRESH_PROFILE=0
 EXTERNAL_CDP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --open)        OPEN_LIVE=1; shift ;;
     --no-open)     OPEN_LIVE=0; shift ;;
     --no-browser)  START_BROWSER=0; shift ;;
+    --fresh-profile) FRESH_PROFILE=1; shift ;;
     --cdp-url)     [ $# -ge 2 ] || die "--cdp-url needs a URL"
                    EXTERNAL_CDP="$2"; START_BROWSER=0; ARGS+=("--cdp-url" "$2"); shift 2 ;;
     --cdp-url=*)   EXTERNAL_CDP="${1#*=}"; START_BROWSER=0; ARGS+=("$1"); shift ;;
@@ -114,6 +117,19 @@ if ! has_arg --config && [ -f "$REPO_DIR/config.yaml" ]; then
   ARGS+=(--config "$REPO_DIR/config.yaml")
 fi
 
+# Match the browser's locale/timezone to the Android device when not overridden.
+# A UTC/en-US browser on a Dhaka mobile connection is an easy inconsistency to flag.
+if command -v getprop >/dev/null 2>&1; then
+  if ! has_arg --timezone; then
+    ANDROID_TZ=$(getprop persist.sys.timezone 2>/dev/null | tr -d '\r')
+    [ -n "$ANDROID_TZ" ] && ARGS+=(--timezone "$ANDROID_TZ")
+  fi
+  if ! has_arg --locale; then
+    ANDROID_LOCALE=$(getprop persist.sys.locale 2>/dev/null | tr -d '\r')
+    [ -n "$ANDROID_LOCALE" ] && ARGS+=(--locale "$ANDROID_LOCALE")
+  fi
+fi
+
 if [ "$START_BROWSER" = 0 ] && [ -z "$EXTERNAL_CDP" ] && ! has_arg --browser-path; then
   die "--no-browser requires --cdp-url URL (or pass --browser-path)"
 fi
@@ -151,11 +167,23 @@ if [ "$START_BROWSER" = 1 ]; then
 
   if [ -n "${MBA_CHROME_PROFILE:-}" ]; then
     PROFILE="$MBA_CHROME_PROFILE"
-  else
+  elif [ "$FRESH_PROFILE" = 1 ]; then
     PROFILE="$MBA_HOME/chromium-profile-$$"
     CLEAN_PROFILE=1
+  else
+    PROFILE="$MBA_HOME/chromium-profile"
+  fi
+  # A persistent profile keeps cookies/consent/reCAPTCHA clearance across runs (a fresh
+  # profile every launch is itself a bot signal). Only clear stale locks when no Chromium
+  # is actually using the profile.
+  if [ "$FRESH_PROFILE" = 0 ] && [ -d "$PROFILE" ]; then
+    if command -v pgrep >/dev/null 2>&1 && pgrep -f -- "user-data-dir=$PROFILE" >/dev/null 2>&1; then
+      die "profile is already in use by another Chromium: $PROFILE (use --fresh-profile)"
+    fi
+    rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie" 2>/dev/null
   fi
   mkdir -p "$PROFILE" || die "cannot create Chrome profile: $PROFILE"
+  log "Profile: $PROFILE$([ "$CLEAN_PROFILE" = 1 ] && printf ' (fresh)')"
 
   CHROME_FLAGS=(
     --headless

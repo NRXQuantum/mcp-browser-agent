@@ -45,10 +45,61 @@ async def test_stealth_removes_basic_automation_signals(env, site):
     rt.allowed_once.add("127.0.0.1")
     await call(rt, "navigate", url=site)
     page = await bm.active_page()
-    sig = await page.evaluate("""() => ({wd: navigator.webdriver, ua: navigator.userAgent, plugins: navigator.plugins.length,
-        chrome: typeof window.chrome, langs: navigator.languages.length})""")
+    sig = await page.evaluate("""() => {
+        const c = document.createElement('canvas').getContext('webgl');
+        const d = c && c.getExtension('WEBGL_debug_renderer_info');
+        return {wd: navigator.webdriver, ua: navigator.userAgent, plugins: navigator.plugins.length,
+            chrome: typeof window.chrome, langs: navigator.languages.length,
+            brands: navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand) : [],
+            gl: d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : ''};
+    }""")
     assert sig["wd"] in (False, None) and "Headless" not in sig["ua"]
     assert sig["plugins"] > 0 and sig["chrome"] == "object" and sig["langs"] >= 1
+    assert "Google Chrome" in sig["brands"]           # client hints agree with the Chrome UA
+    assert "SwiftShader" not in sig["gl"]             # headless software renderer hidden
+
+
+async def test_search_falls_back_when_an_engine_shows_a_human_check(home):
+    srv = serve(lambda p: CHALLENGE if p.startswith("/challenge") else OK)
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    bm.search_engines["primary"] = base + "/challenge?q={query}"
+    bm.search_engines["duckduckgo"] = base + "/ok?q={query}"
+    bm.engine = "primary"
+    try:
+        out = await call(rt, "search", query="dhaka weather")
+        assert "duckduckgo" in out and "instead" in out
+        assert "/ok" in (await bm.active_page()).url
+    finally:
+        srv.shutdown()
+        await bm.stop()
+
+
+def test_search_query_parser_handles_google_sorry_redirect():
+    from mcp_browser_agent.tools.core import _search_query
+    assert _search_query("https://www.google.com/search?q=dhaka+weather") == ("google", "dhaka weather")
+    assert _search_query(
+        "https://www.google.com/sorry/index?continue=https%3A%2F%2Fwww.google.com%2Fsearch%3Fq%3Ddhaka%2Bweather"
+    ) == ("google", "dhaka weather")
+    assert _search_query("https://example.com/?q=dhaka") is None
+
+
+async def test_navigate_retries_search_query_on_human_check(home, monkeypatch):
+    srv = serve(lambda p: CHALLENGE if p.startswith("/challenge") else OK)
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    bm.search_engines["duckduckgo"] = base + "/ok?q={query}"
+    from mcp_browser_agent.tools import core
+    monkeypatch.setattr(core, "_search_query", lambda url: ("google", "dhaka weather"))
+    try:
+        out = await call(rt, "navigate", url=base + "/challenge")
+        assert "instead" in out and "duckduckgo" in out
+        assert "/ok" in (await bm.active_page()).url
+    finally:
+        srv.shutdown()
+        await bm.stop()
 
 
 async def test_stealth_can_be_turned_off(home, site):

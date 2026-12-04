@@ -52,6 +52,8 @@ class Settings:
     viewport_width: int = 1280
     viewport_height: int = 800
     default_search_engine: str = "duckduckgo"
+    search_fallback: bool = True         # if an engine shows a human check, retry the query on another engine
+    search_fallback_engine: str = "duckduckgo"
     # --- browser compatibility (see docs/COMPATIBILITY.md) -------------------------------------
     stealth: bool = True                 # remove obvious automation tells (webdriver flag, HeadlessChrome UA, ...)
     user_agent: str | None = None        # override; default = detected Chromium UA without "Headless"
@@ -127,7 +129,7 @@ class Settings:
 
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_verification",
-          "tunnel", "tunnel_live", "persist_token"}
+          "tunnel", "tunnel_live", "persist_token", "search_fallback"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "max_output_chars"}
 

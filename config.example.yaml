@@ -8,6 +8,11 @@ mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit 
 trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
 headless: true
 # profile: work          # named persistent sandbox profile (default: ephemeral, deleted on exit)
+# locale: bn-BD          # browser locale (default: OS); Termux launcher uses the Android locale
+# timezone: Asia/Dhaka   # IANA timezone (default: OS); Termux launcher uses the Android timezone
+default_search_engine: duckduckgo
+search_fallback: true    # retry search_fallback_engine if an engine shows a human-verification page
+search_fallback_engine: duckduckgo
 # cdp_url: http://127.0.0.1:9222   # remote Chromium; a NEW isolated context is created
 # browser_path: /usr/bin/chromium  # custom Chromium (Termux: use `command -v chromium-browser`)
 # Termux launcher notes: scripts/termux-install.sh + scripts/termux-run.sh start

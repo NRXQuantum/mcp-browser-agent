@@ -33,6 +33,37 @@ PAY_WORDS = re.compile(r"\b(pay|buy now|purchase|place order|complete order|conf
                        r"delete account|donate|subscribe|transfer|send money|withdraw)\b", re.I)
 
 
+def _search_query(url: str) -> tuple[str, str] | None:
+    """Return (engine, query) for a known search-results URL, including Google's /sorry redirect."""
+    from urllib.parse import parse_qs, unquote, urlparse
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    params = parse_qs(u.query)
+    q = (params.get("q") or params.get("text") or [None])[0]
+    if u.path.startswith("/sorry"):
+        cont = (params.get("continue") or [None])[0]
+        if cont:
+            cu = urlparse(unquote(cont))
+            q = (parse_qs(cu.query).get("q") or [q])[0] or q
+    if not q:
+        return None
+    if host == "google.com" or host.startswith("www.google.") or host.startswith("google."):
+        return "google", q
+    if host in ("bing.com", "www.bing.com"):
+        return "bing", q
+    if host in ("duckduckgo.com", "www.duckduckgo.com"):
+        return "duckduckgo", q
+    if host == "search.brave.com":
+        return "brave", q
+    if host == "yandex.com" or host.endswith(".yandex.com"):
+        return "yandex", q
+    if host in ("startpage.com", "www.startpage.com"):
+        return "startpage", q
+    if host in ("ecosia.org", "www.ecosia.org"):
+        return "ecosia", q
+    return None
+
+
 @tool(group="core", scope="browser.navigate", risk="medium", core=True,
       security="Hard URL guard (scheme/SSRF/private IP) + domain policy: SAFE mode asks for unknown domains.")
 async def navigate(ctx, url: str) -> str:
@@ -43,6 +74,17 @@ async def navigate(ctx, url: str) -> str:
     page = await ctx.page()
     resp = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
     await ctx.browser.verify_page(page)
+    from ..verification import detect
+    found = await detect(page)
+    if found:
+        b = ctx.browser
+        info = _search_query(page.url)
+        fallback = (b.s.search_fallback_engine or "duckduckgo").lower()
+        if info and b.s.search_fallback and info[0] != fallback and fallback in b.search_engines:
+            b.rt.audit.write("search_fallback", from_engine=info[0], to_engine=fallback,
+                             reason=found["kind"], via="navigate")
+            result = await search(ctx, info[1], engine=fallback)
+            return f"{info[0]} showed a human-verification page; retried the query on {fallback} instead. {result}"
     return f"Loaded {page.url} (status {resp.status if resp else '?'}). Title: {ctx.wrap(await page.title(), 'title')}"
 
 
@@ -288,16 +330,35 @@ async def close_tab(ctx, index: int = -1) -> str:
 async def search(ctx, query: str, engine: str = "") -> str:
     """Web search with the current engine (or a named one: duckduckgo, google, bing, brave, yandex, startpage...)."""
     from urllib.parse import quote_plus
+    from ..verification import detect
     b = ctx.browser
     name = (engine or b.engine).lower()
     if name not in b.search_engines:
         raise ToolError(f"unknown engine {name!r}; known: {sorted(b.search_engines)}")
-    url = b.search_engines[name].format(query=quote_plus(query[:500]))
-    await ctx.check_url(url)
-    page = await ctx.page()
-    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    await ctx.browser.verify_page(page)
-    return f"Searched {name} for {query!r}. Now at {page.url}. Use snapshot to read results."
+    names = [name]
+    fallback = (b.s.search_fallback_engine or "duckduckgo").lower()
+    if b.s.search_fallback and fallback != name and fallback in b.search_engines:
+        names.append(fallback)
+    challenge = None
+    for i, engine_name in enumerate(names):
+        url = b.search_engines[engine_name].format(query=quote_plus(query[:500]))
+        await ctx.check_url(url)
+        page = await ctx.page()
+        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        await ctx.browser.verify_page(page)
+        found = await detect(page)
+        if not found:
+            if engine_name != name:
+                b.rt.audit.write("search_fallback", from_engine=name, to_engine=engine_name, reason=challenge or "challenge")
+                return (f"{name} showed a human-verification page; searched {engine_name} for {query!r} instead. "
+                        f"Now at {page.url}. Use snapshot to read results.")
+            return f"Searched {engine_name} for {query!r}. Now at {page.url}. Use snapshot to read results."
+        challenge = found["kind"]
+        if i + 1 < len(names):
+            continue
+        return (f"{engine_name} returned a human-verification page ({challenge}). The agent never solves CAPTCHAs; "
+                f"complete it in the live view or choose another engine. Now at {page.url}.")
+    return f"No search engine was available for {query!r}."
 
 
 @tool(group="core", scope="meta.read", core=True, security="Read-only listing of tools and their state.")
