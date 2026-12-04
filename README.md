@@ -66,7 +66,7 @@ See [docs/TERMUX.md](docs/TERMUX.md).
 |---|---|
 | Linux | **Code path tested via Termux/Android; CI matrix configured but not re-run in this audit** |
 | macOS / Windows | Same code, not run by hand in this audit; covered by the CI matrix in `.github/workflows/ci.yml`. Windows: use PowerShell; `chmod` hardening of files is best-effort |
-| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 105-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
+| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 106-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below), or deliberately publish the authenticated live view with the opt-in tunnel |
 
 ## Run
@@ -143,11 +143,11 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, streamed-media redirects, pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **105 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **106 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, config precedence, plugin hash quarantine/tamper/unload, no-shell check.
 * 21 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, cookie masking/export perms, JS guard, prompt-injection fencing, ~35 optional tools exercised.
 * 10 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, WebSocket auth + frames/cursor/click events, takeover input, and a **real-browser UI test** (fragment login, watch, take over typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
-* 15 add-ons/tunnel: add-on gating and typed phrases, token-free MCP over real HTTP, tunnel argv for every port, live-tunnel port + Origin registration, fake-cloudflared URL parsing, and authenticated live-view tunnel API.
+* 16 add-ons/tunnel: add-on gating and typed phrases, token-free MCP over real HTTP, tunnel argv for every port, live-tunnel port + Origin registration, fake-cloudflared URL parsing, and authenticated live-view tunnel API.
 * 6 browser hardening/verification: stealth flags, mouse down/up + drag, CAPTCHA hand-off (never solved), redirect stability.
 * 2 touch/mobile: tap, drag, long press, touch-to-mouse and keyboard focus through the real WebSocket/UI path.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.

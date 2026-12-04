@@ -193,6 +193,21 @@ async def test_live_tunnel_refuses_tls_live_view(home):
         await bm.stop()
 
 
+async def test_tunnel_reports_missing_cloudflared(home, monkeypatch):
+    rt, bm = await make_runtime(home, addons=["cloudflare-tunnel"], transport="streamable-http")
+    try:
+        monkeypatch.setattr(tun, "find_binary", lambda *a, **k: None)
+
+        def fail(_home):
+            raise RuntimeError("download blocked by network policy")
+        monkeypatch.setattr(tun, "install_binary", fail)
+        with pytest.raises(ValueError, match="network policy"):
+            await rt.tunnel.start(who="test")
+        assert rt.tunnel.status == "error" and "network policy" in rt.tunnel.error
+    finally:
+        await bm.stop()
+
+
 def test_cli_tunnel_print_command_for_mcp_and_live_ports(tmp_path, capsys):
     from mcp_browser_agent.cli import main
     assert main(["tunnel", "--home", str(tmp_path), "--mcp-port", "19111", "--print-command"]) == 0

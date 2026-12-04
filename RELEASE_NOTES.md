@@ -1,7 +1,7 @@
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all
-previous functionality. **105 tests pass** in the audit environment
+previous functionality. **106 tests pass** in the audit environment
 (Android/Termux aarch64, Python 3.14, system Chromium).
 
 ## Add-ons (never reachable by the agent)
