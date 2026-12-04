@@ -42,6 +42,7 @@ async def navigate(ctx, url: str) -> str:
     await ctx.check_url(url)
     page = await ctx.page()
     resp = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await ctx.browser.verify_page(page)
     return f"Loaded {page.url} (status {resp.status if resp else '?'}). Title: {ctx.wrap(await page.title(), 'title')}"
 
 
@@ -257,6 +258,7 @@ async def new_tab(ctx, url: str = "about:blank") -> str:
     page = await ctx.browser.context.new_page()
     if url != "about:blank":
         await page.goto(url if "://" in url else "https://" + url, wait_until="domcontentloaded")
+        await ctx.browser.verify_page(page)
     return f"Opened tab {ctx.browser.pages.index(page)}"
 
 
@@ -294,6 +296,7 @@ async def search(ctx, query: str, engine: str = "") -> str:
     await ctx.check_url(url)
     page = await ctx.page()
     await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await ctx.browser.verify_page(page)
     return f"Searched {name} for {query!r}. Now at {page.url}. Use snapshot to read results."
 
 
@@ -336,3 +339,21 @@ async def get_status(ctx) -> dict:
     rt = ctx.rt
     return {**rt.snapshot(), "url": ctx.browser.current_url_hint(), "tabs": ctx.browser.tab_info(),
             "search_engine": ctx.browser.engine}
+
+
+@tool(group="core", scope="meta.read", core=True, wait_human=False,
+      security="Read-only. Reports whether a CAPTCHA/human-check is waiting for the USER; the agent can never solve it.")
+async def check_verification(ctx, wait_seconds: float = 0) -> dict:
+    """Report whether a human-verification challenge (CAPTCHA, 'are you human?') is showing.
+
+    If so, the USER is solving it in the live view: do not try to solve or bypass it. wait_seconds (max 120) waits for
+    the user to finish."""
+    import asyncio
+    rt = ctx.rt
+    end = asyncio.get_running_loop().time() + max(0.0, min(float(wait_seconds), 120.0))
+    while rt.verification and not rt.killed and asyncio.get_running_loop().time() < end:
+        await asyncio.sleep(0.5)
+    v = rt.verification
+    return {"verification_needed": bool(v), "challenge": v, "assist_enabled": rt.human_verification_enabled,
+            "advice": ("The user has been alerted and is solving it. Wait and poll again; never attempt to solve it." if v
+                       else "No challenge detected.")}

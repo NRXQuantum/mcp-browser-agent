@@ -52,6 +52,20 @@ class Settings:
     viewport_width: int = 1280
     viewport_height: int = 800
     default_search_engine: str = "duckduckgo"
+    # --- browser compatibility (see docs/COMPATIBILITY.md) -------------------------------------
+    stealth: bool = True                 # remove obvious automation tells (webdriver flag, HeadlessChrome UA, ...)
+    user_agent: str | None = None        # override; default = detected Chromium UA without "Headless"
+    locale: str | None = None            # e.g. "en-US", "bn-BD"; default = OS/browser default
+    timezone: str | None = None          # IANA id, e.g. "Asia/Dhaka"; default = OS default
+    browser_channel: str | None = None   # "chromium" (new headless), "chrome", "msedge" (installed browsers)
+    # --- human verification assistance (CAPTCHA / "are you human" pages) -----------------------
+    human_verification: bool = True      # detect challenges, pause the agent, ask YOU to solve them in the live view
+    # --- add-ons (separate, human-installed features; see docs/ADDONS.md) -----------------------
+    addons: list[str] = field(default_factory=list)  # declaratively installed: external-access, full-control, cloudflare-tunnel
+    tunnel: bool = False                 # start the MCP Cloudflare quick tunnel together with the server
+    tunnel_live: bool = False            # ALSO publish the authenticated live view (separate, opt-in tunnel)
+    cloudflared_path: str | None = None  # custom cloudflared binary
+    persist_token: bool = False          # keep one stable live-view token across restarts (stored 0600 in <home>/token)
     # --- tools / plugins / downloads -----------------------------------------------------
     enabled_tools: list[str] = field(default_factory=list)  # tool names or group names
     plugins_dir: str | None = None
@@ -70,6 +84,10 @@ class Settings:
             raise ValueError("mode must be 'safe' or 'trusted'")
         if self.transport not in ("stdio", "streamable-http"):
             raise ValueError("transport must be stdio or streamable-http")
+        from .addons import KNOWN
+        bad = [a for a in self.addons if a not in KNOWN]
+        if bad:
+            raise ValueError(f"unknown add-on(s) {bad}; known: {sorted(KNOWN)}")
 
     # derived paths
     @property
@@ -107,8 +125,9 @@ class Settings:
         return d
 
 
-_LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools"}
-_BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads"}
+_LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
+_BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_verification",
+          "tunnel", "tunnel_live", "persist_token"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "max_output_chars"}
 
@@ -147,3 +166,22 @@ def load_settings(config_file: str | None = None, cli: dict[str, Any] | None = N
 
 def new_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def load_or_create_token(home: str) -> str:
+    """Stable live-view token kept in <home>/token (0600). Used with persist_token / the external-access add-on."""
+    p = Path(home) / "token"
+    try:
+        t = p.read_text("utf-8").strip()
+        if len(t) >= 32:
+            return t
+    except OSError:
+        pass
+    t = new_token()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(t, encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)       # best effort on Windows (ACLs are inherited from the per-user APPDATA folder)
+    except OSError:
+        pass
+    return t

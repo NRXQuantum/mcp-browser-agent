@@ -20,6 +20,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from .. import __version__
+from ..addons import KNOWN
 from ..runtime import Runtime
 
 STATIC = Path(__file__).parent / "static"
@@ -101,6 +103,12 @@ class Guard:
         self.origins = {f"{scheme}://{h}" for h in self.hosts} | set(rt.settings.allowed_origins)
         self.limiter = RateLimiter(rt.settings.rate_limit_per_min)
 
+    def allowed_origin(self, origin: str | None) -> bool:
+        """Static origins plus the *current* origin of an opt-in live-view tunnel (changes at runtime)."""
+        if not origin:
+            return False
+        return origin in self.origins or origin in self.rt.tunnel.live_origins()
+
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
@@ -109,9 +117,9 @@ class Guard:
         reason = None
         if hdr.get("host", "").lower() not in self.hosts:
             reason = "bad host"
-        elif scope["type"] == "websocket" and hdr.get("origin") not in self.origins:
+        elif scope["type"] == "websocket" and not self.allowed_origin(hdr.get("origin")):
             reason = "bad origin"
-        elif scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS") and hdr.get("origin") not in self.origins:
+        elif scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS") and not self.allowed_origin(hdr.get("origin")):
             reason = "bad origin"
         elif scope["type"] == "http" and not self.limiter.allow(ip):
             reason = "rate limited"
@@ -193,7 +201,10 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
                 "plugin_errors": reg.plugin_errors,
                 "domains": {"allow": sorted(set(rt.settings.allowed_domains) | set(rt.state.data["allow_domains"])),
                             "deny": sorted(set(rt.settings.blocked_domains) | set(rt.state.data["deny_domains"]))},
-                "viewport": [rt.settings.viewport_width, rt.settings.viewport_height]}
+                "viewport": [rt.settings.viewport_width, rt.settings.viewport_height],
+                "addon_info": rt.addons.public(), "tunnel": rt.tunnel.public(),
+                "mcp_transport": rt.settings.transport, "stealth": rt.settings.stealth,
+                "version": __version__}
 
     async def state(request: Request):
         return JSONResponse(full_state()) if authed(request) else deny()
@@ -230,6 +241,8 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
                 rt.set_takeover(True)
             elif a == "takeover_off":
                 rt.set_takeover(False)
+            elif a == "release_buttons":
+                await rt.browser.release_all()
             elif a == "mode":
                 mode = d.get("mode")
                 if mode == "trusted":
@@ -316,6 +329,63 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    async def addons_api(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            name, act = str(d.get("name", "")), d.get("action")
+            info = KNOWN.get(name)
+            if not info:
+                raise ValueError("unknown add-on")
+            if act == "install":
+                if d.get("confirm") != info.phrase:
+                    raise ValueError(f'type "{info.phrase}" to confirm')
+                rt.addons.install(name, who="live_view")
+            elif act == "uninstall":
+                rt.addons.uninstall(name, who="live_view")
+            else:
+                raise ValueError("bad action")
+            return JSONResponse({"ok": True, "addon_info": rt.addons.public()})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def tunnel_api(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            act = d.get("action")
+            target = d.get("target", "mcp")
+            if target not in ("mcp", "live"):
+                raise ValueError("target must be mcp or live")
+            if act == "start":
+                if not rt.addons.installed("cloudflare-tunnel"):
+                    raise ValueError("install the 'cloudflare-tunnel' add-on first")
+                await rt.tunnel.start(who="live_view", target=target)
+            elif act == "stop":
+                await rt.tunnel.stop(who="live_view", target=target)
+            else:
+                raise ValueError("bad action")
+            return JSONResponse({"ok": True, "tunnel": rt.tunnel.public()})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    async def settings_api(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            if "human_verification" in d:
+                if not isinstance(d["human_verification"], bool):
+                    raise ValueError("boolean required")
+                rt.set_human_verification(d["human_verification"], who="live_view")
+            else:
+                raise ValueError("nothing to change")
+            return JSONResponse({"ok": True, **rt.snapshot()})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
     async def ws(sock: WebSocket):
         sid = sock.cookies.get(COOKIE)
         if not auth.valid(sid):          # Host/Origin were already enforced by Guard
@@ -341,7 +411,7 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
                     if not auth.valid(sid):
                         await sock.close(code=1008)
                         return
-                    if isinstance(m, dict) and m.get("t") in ("mouse", "key", "text") and limiter.allow("ws"):
+                    if isinstance(m, dict) and m.get("t") in ("mouse", "key", "text", "focus_query") and limiter.allow("ws"):
                         await rt.browser.user_input(m)
             tasks = [asyncio.ensure_future(pump()), asyncio.ensure_future(recv())]
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -362,7 +432,9 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
         Route("/api/state", state), Route("/api/audit", audit_tail),
         Route("/api/control", control, methods=["POST"]), Route("/api/approval", approval, methods=["POST"]),
         Route("/api/tools", tools, methods=["POST"]), Route("/api/plugins", plugins, methods=["POST"]),
-        Route("/api/domains", domains, methods=["POST"]), WebSocketRoute("/ws", ws),
+        Route("/api/domains", domains, methods=["POST"]), Route("/api/addons", addons_api, methods=["POST"]),
+        Route("/api/tunnel", tunnel_api, methods=["POST"]), Route("/api/settings", settings_api, methods=["POST"]),
+        WebSocketRoute("/ws", ws),
     ]
     app = Starlette(routes=routes)
     return Guard(app, rt, auth, port, tls)  # type: ignore[return-value]
