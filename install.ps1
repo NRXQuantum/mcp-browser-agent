@@ -21,7 +21,9 @@ param(
     [string]$Branch = "main",
     [string]$Source = "",
     [switch]$NoBrowser,
-    [switch]$NoRun
+    [switch]$NoRun,
+    [string]$Addons = "",     # e.g. "external-access,cloudflare-tunnel"
+    [switch]$Tunnel           # one-click public Cloudflare URL
 )
 
 $ErrorActionPreference = "Stop"
@@ -117,15 +119,18 @@ if (-not (Test-Path $vpy)) {
     & $python -m venv $venv
     if ($LASTEXITCODE -ne 0) { throw "venv creation failed" }
 }
+# Windows PowerShell 5.1 turns native stderr into terminating errors under "Stop"; pip writes warnings there.
+$ErrorActionPreference = "Continue"
 & $vpy -m pip install --disable-pip-version-check --quiet --upgrade pip 2>$null
 Write-Step "Installing mcp-browser-agent and its dependencies ..."
-& $vpy -m pip install --disable-pip-version-check --quiet "hatchling>=1" 2>$null
+& $vpy -m pip install --disable-pip-version-check --quiet "hatchling>=1" editables 2>$null
 & $vpy -m pip install --disable-pip-version-check --no-build-isolation -e $Dir
 if ($LASTEXITCODE -ne 0) {
     Write-Warn "editable install failed without build isolation; retrying with build isolation ..."
     & $vpy -m pip install --disable-pip-version-check -e $Dir
     if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed" }
 }
+$ErrorActionPreference = "Stop"
 
 if (-not $NoBrowser) {
     Write-Step "Installing Chromium for Playwright ..."
@@ -144,8 +149,13 @@ Write-Host ""
 Write-Host "Start it with:" -ForegroundColor Cyan
 Write-Host "  `"$cmdPath`" serve --transport streamable-http --mcp-port 8766" -ForegroundColor Blue
 Write-Host ""
+Write-Host "Optional add-ons: --addon external-access (token-free MCP), --tunnel (public Cloudflare URL), --addon full-control" -ForegroundColor Gray
+Write-Host ""
 
 if (-not $NoRun) {
     Write-Step "Starting the agent (live view + MCP); Ctrl+C stops it ..."
-    & $exe serve --transport streamable-http --mcp-port 8766 --config $config
+    $extra = @()
+    foreach ($a in ($Addons -split ",")) { if ($a.Trim()) { $extra += @("--addon", $a.Trim()) } }
+    if ($Tunnel) { $extra += "--tunnel" }
+    & $exe serve --transport streamable-http --mcp-port 8766 --config $config @extra
 }

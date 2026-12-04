@@ -9,10 +9,12 @@ from typing import Any, Callable
 
 from . import sanitize
 from .approvals import ApprovalQueue, Denied
+from .addons import AddonManager
 from .audit import AuditLog
 from .config import Settings
 from .plugins import Registry, ToolSpec
 from .state import State
+from .tunnel import TunnelManager
 from .urlguard import Blocked, UrlGuard, is_sensitive_host, match_domain
 
 HIGH_RISK = ("high", "critical")
@@ -60,18 +62,38 @@ class Runtime:
         self.killed = False
         self.paused = False
         self.takeover = False
+        self.verification: dict[str, Any] | None = None   # active human-verification challenge (see verification.py)
         self.inflight: set[asyncio.Future] = set()
         self.allowed_once: set[str] = set()
         self.browser: Any = None
         self._calls = collections.deque(maxlen=2000)
         self.on_tools_changed: Callable[[], None] = lambda: None
+        self.addons = AddonManager(self)
+        self.tunnel = TunnelManager(self)
         self.registry.load_builtin()
         self.registry.scan_plugins()
 
+    @property
+    def human_verification_enabled(self) -> bool:
+        v = self.state.data["prefs"].get("human_verification")
+        return self.settings.human_verification if v is None else bool(v)
+
+    def set_human_verification(self, on: bool, who: str = "live_view") -> None:
+        self.state.data["prefs"]["human_verification"] = bool(on)
+        self.state.save()
+        self.audit.write("human_verification_setting", enabled=bool(on), by=who)
+        if not on and self.browser and getattr(self.browser, "verifier", None):
+            self.browser.verifier.force_clear()
+        self.publish_state()
+
     # -- state helpers ---------------------------------------------------------------------
     def snapshot(self) -> dict[str, Any]:
+        b = self.browser
         return {"mode": self.mode, "trusted_scope": self.trusted_scope, "killed": self.killed,
-                "paused": self.paused, "takeover": self.takeover}
+                "paused": self.paused, "takeover": self.takeover, "verification": self.verification,
+                "human_verification": self.human_verification_enabled,
+                "addons": [n for n in ("external-access", "full-control", "cloudflare-tunnel") if self.addons.installed(n)],
+                "buttons": sorted(b.buttons) if b is not None and hasattr(b, "buttons") else []}
 
     def publish_state(self) -> None:
         self.bus.publish({"t": "state", **self.snapshot()})
@@ -79,6 +101,9 @@ class Runtime:
     def set_mode(self, mode: str, scope: list[str] | None = None, who: str = "user") -> None:
         if mode not in ("safe", "trusted"):
             raise ValueError("bad mode")
+        if mode == "trusted" and who != "cli" and not self.addons.installed("full-control"):
+            raise ValueError("FULL CONTROL switching is a separate add-on: install 'full-control' "
+                             "(live view > Add-ons, or `mcp-browser-agent addon install full-control`), or start with --trusted")
         if mode == "trusted":
             self.trusted_scope = scope or self.trusted_scope or ["*"]
         self.mode = mode
@@ -90,6 +115,7 @@ class Runtime:
         for f in list(self.inflight):
             f.cancel()
         self.approvals.deny_all()
+        self._release_inputs()
         self.audit.write("kill_switch", state="engaged")
         self.publish_state()
 
@@ -100,8 +126,21 @@ class Runtime:
 
     def set_takeover(self, on: bool) -> None:
         self.takeover = on
+        if not on:
+            self._release_inputs()
+            if self.verification and self.browser and getattr(self.browser, "verifier", None):
+                self.browser.verifier.user_skipped()
         self.audit.write("takeover", state="started" if on else "ended")
         self.publish_state()
+
+    def _release_inputs(self) -> None:
+        """Never leave a mouse button stuck down after STOP / end of takeover."""
+        b = self.browser
+        if b is not None and getattr(b, "buttons", None):
+            try:
+                asyncio.ensure_future(b.release_all())
+            except RuntimeError:
+                pass
 
     def set_paused(self, on: bool) -> None:
         self.paused = on
@@ -145,7 +184,8 @@ class Runtime:
                 raise ToolError("KILL SWITCH is engaged by the user. Stop and tell the user; do not retry.")
             if not self.registry.is_enabled(spec):
                 raise ToolError(f"tool {spec.name!r} is disabled. Use request_tool_enable to ask the user.")
-            await self._wait_for_human()
+            if spec.wait_human:
+                await self._wait_for_human()
             now = time.time()
             self._calls.append(now)
             if sum(1 for c in self._calls if now - c < 60) > self.settings.rate_limit_per_min:
@@ -190,8 +230,11 @@ class Runtime:
 
     async def _wait_for_human(self) -> None:
         deadline = time.time() + 30
-        while (self.paused or self.takeover) and not self.killed:
+        while (self.paused or self.takeover or self.verification) and not self.killed:
             if time.time() > deadline:
+                if self.verification:
+                    raise ToolError("The user is completing a human-verification challenge "
+                                    f"({self.verification['kind']}). Do NOT try to solve or bypass it; wait, then retry / poll check_verification.")
                 raise ToolError("The user has paused the agent or taken control. Wait, then poll get_status.")
             await asyncio.sleep(0.25)
         if self.killed:
@@ -219,7 +262,9 @@ class ToolContext:
         return self.rt.mode
 
     async def page(self):
-        return await self.rt.browser.active_page()
+        page = await self.rt.browser.active_page()
+        await self.rt.browser.verify_page(page)       # never act on / read a page that ended up somewhere forbidden
+        return page
 
     def mark_secret(self, *argnames: str) -> None:
         self._secret_args.update(argnames)

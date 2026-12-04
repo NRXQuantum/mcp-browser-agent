@@ -20,6 +20,7 @@ from .approvals import Denied
 from .audit import redact_url
 from .runtime import Runtime
 from .urlguard import Blocked
+from .verification import VerificationMonitor
 
 SEARCH_ENGINES = {
     "duckduckgo": "https://duckduckgo.com/?q={query}", "google": "https://www.google.com/search?q={query}",
@@ -42,6 +43,70 @@ def _android_chromium() -> str | None:
             return path
     return None
 
+
+def _full_chromium_available(pw) -> bool:
+    try:
+        return Path(pw.chromium.executable_path).exists()
+    except Exception:
+        return False
+
+
+def _exe_version(exe: str | None) -> str | None:
+    """`chrome --version` -> '159.0.8154.6' (no browser launch needed)."""
+    import re
+    import subprocess
+    if not exe:
+        return None
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout
+        m = re.search(r"(\d+\.\d+\.\d+\.\d+)", out)
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+# Modest, honest compatibility fixes (own code; ideas from the public puppeteer-extra-plugin-stealth evasion list, MIT,
+# (c) berstend - no code copied). Each patch is a no-op when the browser already behaves like a normal Chrome, so the
+# full "chromium" channel (new headless) is barely touched; the legacy headless shell gets the missing pieces.
+STEALTH_JS = """(() => {
+  const def = (o, k, v) => { try { Object.defineProperty(o, k, v); } catch (e) {} };
+  if (navigator.webdriver === true) def(Navigator.prototype, 'webdriver', { get: () => false, configurable: true });
+  if (!window.chrome) {
+    def(window, 'chrome', { value: { app: { isInstalled: false }, runtime: {}, loadTimes() {}, csi() {} }, configurable: true, writable: true });
+  }
+  try {
+    if (navigator.plugins.length === 0 && typeof PluginArray !== 'undefined') {
+      const mk = (name, desc, fn) => { const p = Object.create(Plugin.prototype);
+        def(p, 'name', { value: name }); def(p, 'description', { value: desc }); def(p, 'filename', { value: fn }); def(p, 'length', { value: 0 }); return p; };
+      const list = [['PDF Viewer', 'Portable Document Format'], ['Chrome PDF Viewer', 'Portable Document Format'],
+        ['Chromium PDF Viewer', 'Portable Document Format'], ['Microsoft Edge PDF Viewer', 'Portable Document Format'],
+        ['WebKit built-in PDF', 'Portable Document Format']].map(([n, d]) => mk(n, d, 'internal-pdf-viewer'));
+      const arr = Object.create(PluginArray.prototype);
+      list.forEach((p, i) => def(arr, i, { value: p, enumerable: true }));
+      def(arr, 'length', { value: list.length });
+      def(arr, 'item', { value: (i) => list[i] || null }); def(arr, 'namedItem', { value: (n) => list.find(p => p.name === n) || null });
+      def(Navigator.prototype, 'plugins', { get: () => arr, configurable: true });
+    }
+  } catch (e) {}
+  try {
+    const q = navigator.permissions && navigator.permissions.query;
+    if (q && typeof Notification !== 'undefined') {
+      navigator.permissions.query = function (d) {
+        return (d && d.name === 'notifications')
+          ? Promise.resolve({ state: Notification.permission === 'default' ? 'prompt' : Notification.permission, onchange: null })
+          : q.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
+})();"""
+
+FOCUS_JS = """() => { let el = document.activeElement; while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+ if (!el || el === document.body) return null; const tag = el.tagName.toLowerCase(), t = (el.type || '').toLowerCase();
+ const textual = !['checkbox','radio','button','submit','reset','file','range','color','image','hidden'].includes(t);
+ const editable = (tag === 'input' && textual) || tag === 'textarea' || el.isContentEditable === true;
+ if (!editable) return tag === 'iframe' ? {frame: true} : null;
+ const im = (el.getAttribute('inputmode') || '').toLowerCase() || ({email:'email', tel:'tel', url:'url', number:'numeric', search:'search'}[t] || 'text');
+ return {editable: true, tag, type: t, inputmode: im, secret: t === 'password', multiline: tag !== 'input'}; }"""
 
 GET_INFO_JS = """el => { const t=(el.type||'').toLowerCase(), ac=(el.autocomplete||'').toLowerCase();
  const hay=((el.name||'')+' '+(el.id||'')+' '+(el.getAttribute('aria-label')||'')+' '+(el.placeholder||'')).toLowerCase();
@@ -83,6 +148,8 @@ class BrowserManager:
         self._tmp_profile: str | None = None
         self.user_keys = 0
         self.user_clicks = 0
+        self.buttons: set[str] = set()          # mouse buttons currently held down (agent or user)
+        self.verifier = VerificationMonitor(rt, self)
         self._closing = False
         rt.browser = self
 
@@ -101,7 +168,11 @@ class BrowserManager:
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             args.append("--no-sandbox")   # Chromium refuses to run as root otherwise
             self.rt.audit.write("warning", msg="running as root: Chromium OS sandbox disabled; prefer a non-root user")
+        if s.stealth:
+            args.append("--disable-blink-features=AutomationControlled")   # navigator.webdriver stays false like a normal Chrome
         launch: dict[str, Any] = {"headless": s.headless, "args": args}
+        if s.stealth:
+            launch["ignore_default_args"] = ["--enable-automation"]         # drops the "controlled by automated software" flag
         if s.browser_path:
             launch["executable_path"] = s.browser_path
         elif not s.cdp_url:
@@ -109,21 +180,36 @@ class BrowserManager:
             if system_chromium:
                 launch["executable_path"] = system_chromium
                 self.rt.audit.write("browser_path", msg=f"auto-detected Termux Chromium: {system_chromium}")
+            elif s.browser_channel:
+                launch["channel"] = s.browser_channel
+            elif s.stealth and s.headless and _full_chromium_available(self.pw):
+                launch["channel"] = "chromium"      # "new headless": real Chrome code path (plugins, window.chrome, ...)
         if s.proxy:
             launch["proxy"] = {"server": s.proxy}
         ctx_opts: dict[str, Any] = dict(
             viewport={"width": s.viewport_width, "height": s.viewport_height}, accept_downloads=True,
             permissions=[], service_workers="block", ignore_https_errors=False, java_script_enabled=True)
+        if s.locale:
+            ctx_opts["locale"] = s.locale
+        if s.timezone:
+            ctx_opts["timezone_id"] = s.timezone
+        if s.user_agent:
+            ctx_opts["user_agent"] = s.user_agent
         if s.cdp_url:
             self.browser = await self.pw.chromium.connect_over_cdp(s.cdp_url)
+            self._apply_ua(ctx_opts, self.browser.version)
             self.context = await self.browser.new_context(**ctx_opts)  # NEW isolated context, never the default one
         elif s.profile:
             pdir = Path(s.home) / "profiles" / files.safe_filename(s.profile)
             pdir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.context = await self.pw.chromium.launch_persistent_context(str(pdir), **launch, **ctx_opts)
+            self._apply_ua(ctx_opts, _exe_version(launch.get("executable_path") or self.pw.chromium.executable_path))
+            self.context = await self._launch(lambda kw: self.pw.chromium.launch_persistent_context(str(pdir), **kw), launch, ctx_opts)
         else:
-            self.browser = await self.pw.chromium.launch(**launch)
+            self.browser = await self._launch(lambda kw: self.pw.chromium.launch(**kw), launch, {})
+            self._apply_ua(ctx_opts, self.browser.version)
             self.context = await self.browser.new_context(**ctx_opts)
+        if s.stealth:
+            await self.context.add_init_script(STEALTH_JS)
         await self.context.route("**/*", self._route)
         await self.context.route_web_socket("**/*", self._route_ws)
         self.context.on("page", self._on_page)
@@ -131,9 +217,31 @@ class BrowserManager:
             self._on_page(p)
         if not self.pages:
             await self.context.new_page()
+        self.verifier.start()
+
+    async def _launch(self, fn, launch: dict, extra: dict):
+        """Launch; if the preferred channel is unavailable fall back to Playwright's default Chromium."""
+        try:
+            return await fn({**launch, **extra})
+        except Exception as e:
+            if "channel" not in launch or self.s.browser_channel:
+                raise
+            self.rt.audit.write("warning", msg=f"channel {launch['channel']!r} unavailable, using default Chromium: {str(e)[:120]}")
+            launch = {k: v for k, v in launch.items() if k != "channel"}
+            return await fn({**launch, **extra})
+
+    def _apply_ua(self, ctx_opts: dict, version: str | None) -> None:
+        """Default UA = a normal Chrome UA (no 'HeadlessChrome'); an explicit user_agent setting always wins."""
+        if ctx_opts.get("user_agent") or not self.s.stealth or not self.s.headless or not version:
+            return
+        major = str(version).split(".")[0]
+        plat = {"win32": "Windows NT 10.0; Win64; x64", "darwin": "Macintosh; Intel Mac OS X 10_15_7"}.get(
+            sys.platform, "X11; Linux x86_64")
+        ctx_opts["user_agent"] = f"Mozilla/5.0 ({plat}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
 
     async def stop(self) -> None:
         self._closing = True
+        self.verifier.stop()
         try:
             if self.context:
                 await self.context.close()
@@ -210,6 +318,8 @@ class BrowserManager:
         page.on("pageerror", lambda e: self._log(self.errors, {"error": str(e)[:500]}))
         page.on("download", lambda d: asyncio.ensure_future(self._on_download(d)))
         page.on("framenavigated", lambda f, _p=page: asyncio.ensure_future(self._on_nav(_p, f)))
+        page.on("request", lambda r, _p=page: self._on_request(_p, r))
+        page.on("load", lambda _p=page: self.verifier.nudge())
         self.active = len(self.pages) - 1
         self.rt.bus.publish({"t": "tabs", "tabs": self.tab_info()})
         if self.viewers:
@@ -244,6 +354,43 @@ class BrowserManager:
         self.history.append({"ts": time.time(), "url": redact_url(url)})
         del self.history[:-500]
         self.rt.bus.publish({"t": "nav", "url": redact_url(url), "tabs": self.tab_info()})
+
+    # -- redirect-chain enforcement ---------------------------------------------------------------------
+    # Playwright routes only the FIRST request of a redirect chain, so hops 2..n never reach _route (reproduced: public ->
+    # public -> 127.0.0.1:<control port>). Every hop still raises a `request` event, so we validate it there and tear the
+    # navigation down; verify_page() re-checks the final URL before any tool returns page content.
+    def _on_request(self, page: Page, req) -> None:
+        if req.redirected_from is None or self._closing:
+            return
+        asyncio.ensure_future(self._check_hop(page, req))
+
+    async def _check_hop(self, page: Page, req) -> None:
+        top = req.is_navigation_request() and req.frame.parent_frame is None
+        try:
+            if top:
+                await self.rt.authorize_navigation(req.url, top_level=True)
+            else:
+                await self.rt.guard.check(req.url, top_level=False)
+        except (Blocked, Denied) as e:
+            self.rt.audit.write("request_blocked", url=req.url, reason=f"redirect chain: {str(e)[:200]}", kind=req.resource_type)
+            self.rt.bus.publish({"t": "blocked", "url": redact_url(req.url), "reason": f"redirect chain: {str(e)[:160]}"})
+            if top:
+                await _safe(page.evaluate("window.stop()"))
+                await _safe(page.goto("about:blank"))
+        except Exception:
+            pass
+
+    async def verify_page(self, page: Page) -> None:
+        """Hard-guard the page's current top-level URL (never returns content of a forbidden location)."""
+        url = page.url
+        if url.split(":", 1)[0].lower() not in ("http", "https"):
+            return
+        try:
+            await self.rt.guard.check(url, top_level=True)
+        except Blocked as e:
+            self.rt.audit.write("request_blocked", url=url, reason=f"final url: {str(e)[:200]}", kind="navigation")
+            await _safe(page.goto("about:blank"))
+            raise
 
     async def _on_dialog(self, d) -> None:
         self.dialogs.append({"type": d.type, "message": d.message[:300], "ts": time.time()})
@@ -344,6 +491,57 @@ class BrowserManager:
         y = box["y"] + box["height"] * random.uniform(0.3, 0.7)
         await self.click_at(page, x, y, button, count)
 
+    async def mouse_down(self, page: Page, x: float | None = None, y: float | None = None, button: str = "left") -> None:
+        if button not in ("left", "right", "middle"):
+            raise ValueError("button must be left, right or middle")
+        if x is not None and y is not None:
+            await self.move_mouse(page, x, y)
+        if button in self.buttons:
+            return
+        await page.mouse.down(button=button)
+        self.buttons.add(button)
+        self.rt.bus.publish({"t": "mouse_state", "buttons": sorted(self.buttons), "action": "down", "button": button,
+                             "x": self.cursor[0], "y": self.cursor[1]})
+        self.rt.publish_state()
+
+    async def mouse_up(self, page: Page, x: float | None = None, y: float | None = None, button: str = "left") -> None:
+        if button not in ("left", "right", "middle"):
+            raise ValueError("button must be left, right or middle")
+        if x is not None and y is not None:
+            await self.move_mouse(page, x, y)
+        await page.mouse.up(button=button)
+        self.buttons.discard(button)
+        self.rt.bus.publish({"t": "mouse_state", "buttons": sorted(self.buttons), "action": "up", "button": button,
+                             "x": self.cursor[0], "y": self.cursor[1]})
+        self.rt.publish_state()
+
+    async def release_all(self) -> None:
+        """Release every held button on the active page (STOP / end of takeover / tab switch safety net)."""
+        held = sorted(self.buttons)
+        if not held:
+            return
+        try:
+            page = await self.active_page()
+            for b in held:
+                await _safe(page.mouse.up(button=b))
+        finally:
+            self.buttons.clear()
+            self.rt.bus.publish({"t": "mouse_state", "buttons": [], "action": "release_all"})
+            self.rt.publish_state()
+
+    async def report_focus(self, page: Page) -> None:
+        """Tell the live view whether an editable field has focus (so touch devices can open the on-screen keyboard)."""
+        info = None
+        try:
+            for fr in page.frames[:8]:
+                r = await asyncio.wait_for(fr.evaluate(FOCUS_JS), 2)
+                if r and r.get("editable"):
+                    info = r
+                    break
+        except Exception:
+            info = None
+        self.rt.bus.publish({"t": "focus", "editable": bool(info), **(info or {})})
+
     async def type_text(self, page: Page, text: str, secret: bool = False) -> None:
         self.rt.bus.publish({"t": "keys", "text": "•" * len(text) if secret else text, "secret": secret})
         for ch in text:
@@ -419,23 +617,44 @@ class BrowserManager:
                     await page.mouse.move(x, y)
                 elif typ == "down":
                     await page.mouse.move(x, y)
-                    await page.mouse.down(button=btn)
+                    await page.mouse.down(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
+                    self.buttons.add(btn)
+                    self.rt.publish_state()
                 elif typ == "up":
-                    await page.mouse.up(button=btn)
+                    await page.mouse.up(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
+                    self.buttons.discard(btn)
                     self.user_clicks += 1
+                    self.rt.publish_state()
+                    await asyncio.sleep(0.12)           # let the page move focus before we look at it
+                    await self.report_focus(page)
                 elif typ == "wheel":
                     await page.mouse.move(x, y)
                     await page.mouse.wheel(float(m.get("dx", 0)), float(m.get("dy", 0)))
             elif t == "key":
                 key = str(m.get("key", ""))[:30]
-                if m.get("type") == "down":
+                ty = m.get("type")
+                if ty == "down":
                     await page.keyboard.down(key)
+                    self.user_keys += 1
+                elif ty == "press":                      # soft keyboards: Backspace/Enter/arrows arrive as one event
+                    await page.keyboard.press(key)
                     self.user_keys += 1
                 else:
                     await page.keyboard.up(key)
+                if key in ("Tab", "Enter") and ty in ("up", "press"):
+                    await asyncio.sleep(0.1)
+                    await self.report_focus(page)
             elif t == "text":
-                await page.keyboard.insert_text(str(m.get("text", ""))[:2000])
-                self.user_keys += len(str(m.get("text", "")))
+                text = str(m.get("text", ""))[:2000]
+                # keyboard.type() fires real key events for characters on the layout and falls back to text insertion for
+                # everything else (Bengali, Arabic, CJK, emoji, IME results); long pastes use a single insertion.
+                if len(text) > 200:
+                    await page.keyboard.insert_text(text)
+                else:
+                    await page.keyboard.type(text)
+                self.user_keys += len(text)
+            elif t == "focus_query":
+                await self.report_focus(page)
         except Exception:
             pass  # bad key names etc. are ignored; never crash the channel
 

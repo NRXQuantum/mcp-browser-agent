@@ -15,6 +15,8 @@ _DEFAULT: dict[str, Any] = {
     "enabled_tools": [], "enabled_groups": [],
     "approved_plugins": {},          # filename -> sha256
     "allow_domains": [], "deny_domains": [],
+    "addons": {},                    # name -> {"installed_at": ts, "by": "live_view"|"cli"}
+    "prefs": {},                     # human UI/behaviour toggles, e.g. {"human_verification": false}
 }
 
 

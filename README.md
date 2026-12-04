@@ -2,8 +2,9 @@
 
 A **security-first MCP server** that lets an AI agent drive a real (sandboxed) Chromium browser — search, navigate, click, type, fill forms, download, test — while you **watch live from a separate authenticated URL, pause or STOP it, and take over the mouse and keyboard at any moment**.
 
-* 111 tools: **22 core** (always on) + **89 opt-in** in 15 groups (cookies, storage, downloads, forms, network, emulation, dom, media, OCR, testing, productivity, …). [Tool reference](docs/TOOLS.md)
+* 116 tools: **23 core** (always on) + **93 opt-in** in 16 groups (cookies, storage, downloads, forms, network, emulation, dom, media, OCR, testing, productivity, …). [Tool reference](docs/TOOLS.md)
 * **SAFE mode (default)**: asks you before sensitive actions. **FULL CONTROL mode**: explicit opt-in, no per-action prompts, scoped, still audited and stoppable.
+* **Separate add-ons** (human-only, never reachable by the agent): token-free MCP access for connectors that cannot send headers, a runtime FULL CONTROL switch, and a one-click Cloudflare tunnel with a correct Host header for the configured port. [Add-ons](docs/ADDONS.md)
 * Python ≥ 3.10, MIT licensed. Built on the official MCP SDK + Playwright + Starlette (see [Credits](#credits--acknowledgements)).
 
 ![live view](docs/screenshots/live-view-safe.png)
@@ -44,7 +45,8 @@ idempotent: re-running upgrades the environment and keeps an existing
 wheels; on desktops they install Playwright's Chromium.
 
 Useful installer flags: `--dir PATH` (install location), `--no-browser`,
-`--no-run`; on Windows `-Dir`, `-NoBrowser`, `-NoRun`.
+`--no-run`, `--addons external-access,cloudflare-tunnel`, `--tunnel`; on Windows
+`-Dir`, `-NoBrowser`, `-NoRun`, `-Addons`, `-Tunnel`.
 
 ## Manual install
 ```bash
@@ -62,10 +64,10 @@ See [docs/TERMUX.md](docs/TERMUX.md).
 
 | OS | Status |
 |---|---|
-| Linux | **Tested** (Python 3.12, headless Chromium) — all 82 tests pass |
-| macOS / Windows | Same code, not run by the author; covered only by the CI matrix in `.github/workflows/ci.yml`. Windows: use PowerShell; `chmod` hardening of files is best-effort |
-| Termux (Android) | **Supported** — `bash scripts/termux-install.sh` then `mcp-browser-agent-termux` starts Chromium and the agent together; see [docs/TERMUX.md](docs/TERMUX.md) (native arm64/armv7, no Playwright browser download) |
-| VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below) |
+| Linux | **Code path tested via Termux/Android; CI matrix configured but not re-run in this audit** |
+| macOS / Windows | Same code, not run by hand in this audit; covered by the CI matrix in `.github/workflows/ci.yml`. Windows: use PowerShell; `chmod` hardening of files is best-effort |
+| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 106-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
+| VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below), or deliberately publish the authenticated live view with the opt-in tunnel |
 
 ## Run
 ```bash
@@ -95,6 +97,24 @@ In the live view you see the page, the agent's **pointer, click ripples, typed k
 ### Remote access (VPS)
 Keep `127.0.0.1` and tunnel: `ssh -L 8765:127.0.0.1:8765 user@server`, then open `http://localhost:8765/#token=…`. Binding to another interface forces TLS with a generated self-signed certificate (or pass `--tls-cert/--tls-key`); you must also add `--allowed-host name:port` for the Host header. Plain HTTP on a non-loopback host needs `--insecure-http-remote` (don't).
 
+### Add-ons: token-free MCP and one-click public URL
+Add-ons are separate capability switches only **you** can install — the agent has no tool that can touch them.
+```bash
+mcp-browser-agent addon list
+mcp-browser-agent addon install external-access        # token-free MCP (for clients that cannot send headers)
+mcp-browser-agent addon install cloudflare-tunnel      # public HTTPS quick tunnel
+mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --tunnel
+```
+The tunnel command is built from the **current** port and adds the Host header the server requires:
+`cloudflared tunnel --url http://127.0.0.1:<mcp_port> --http-host-header localhost:<mcp_port> --no-autoupdate`.
+If `cloudflared` is missing it is downloaded from Cloudflare's official releases (or `pkg install cloudflared` on Termux);
+failures are shown instead of being hidden.
+
+The MCP tunnel publishes **only** `/mcp`; the live view is not served there. To publish the authenticated live view too,
+use the separate, explicit opt-in `--tunnel-live` (or `mcp-browser-agent tunnel --live`, or the live-view Add-ons panel).
+It still enforces sign-in, Host/Origin checks and rate limiting, and its public Origin is accepted only while it runs.
+See [docs/ADDONS.md](docs/ADDONS.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
 ## Permission modes
 | | **SAFE** (default) | **FULL CONTROL** (`--trusted`, or live view → "Full Control…") |
 |---|---|---|
@@ -104,10 +124,10 @@ Keep `127.0.0.1` and tunnel: `ssh -L 8765:127.0.0.1:8765 user@server`, then open
 | password / payment fields, login submits, sensitive-category sites | asks | runs |
 | New optional tool | you must enable it | agent may request it and it is enabled; **plugins still need your hash approval** |
 | Audit log, kill switch, authentication, SSRF/URL guards, executable-download blocking, sandbox profile | on | **still on** |
-Enabling FULL CONTROL at runtime requires typing `ENABLE FULL CONTROL` in the authenticated live view; a red banner is then shown permanently and a warning is printed/audited. Only you can switch modes — there is no agent tool for it, and page text cannot trigger it.
+Enabling FULL CONTROL at runtime requires the `full-control` add-on plus typing `ENABLE FULL CONTROL` in the authenticated live view; a red banner is then shown permanently and a warning is printed/audited. Only you can switch modes — there is no agent tool for it, and page text cannot trigger it. Without the add-on, the server stays SAFE unless started with `--trusted`.
 
 ## Tools & plugins
-Core: navigate, reload (hard), back/forward, stop, search (8 engines), snapshot, screenshot, click/double/right, type_text, press_key, scroll, hover, wait_for, get_text, tab list/new/switch/close, `list_tools`, `request_tool_enable`, `get_status`. Opt-in groups: `interaction forms dom search_engines tabs_extra cookies storage downloads network emulation session media ocr productivity testing`.
+Core: navigate, reload (hard), back/forward, stop, search (8 engines), snapshot, screenshot, click/double/right, type_text, press_key, scroll, hover, wait_for, get_text, tab list/new/switch/close, `check_verification`, `list_tools`, `request_tool_enable`, `get_status`. Opt-in groups: `interaction forms dom search_engines tabs_extra cookies storage downloads network emulation session media ocr productivity testing`.
 ```bash
 mcp-browser-agent serve --enable-tools cookies,forms        # or config enabled_tools, or live view, or agent request (you approve)
 mcp-browser-agent tools                                      # list with risk/scope
@@ -123,21 +143,24 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, streamed-media redirects, pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **82 passed** on Linux/Python 3.12 (≈50 s):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **106 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, config precedence, plugin hash quarantine/tamper/unload, no-shell check.
 * 21 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, cookie masking/export perms, JS guard, prompt-injection fencing, ~35 optional tools exercised.
-* 10 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, WebSocket auth + frames/cursor/click events, takeover input, and a **real-browser UI test** (fragment login, watch, take over typing, STOP, Full Control modal).
+* 10 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, WebSocket auth + frames/cursor/click events, takeover input, and a **real-browser UI test** (fragment login, watch, take over typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
+* 16 add-ons/tunnel: add-on gating and typed phrases, token-free MCP over real HTTP, tunnel argv for every port, live-tunnel port + Origin registration, fake-cloudflared URL parsing, and authenticated live-view tunnel API.
+* 6 browser hardening/verification: stealth flags, mouse down/up + drag, CAPTCHA hand-off (never solved), redirect stability.
+* 2 touch/mobile: tap, drag, long press, touch-to-mouse and keyboard focus through the real WebSocket/UI path.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.
-Not tested: macOS, Windows, headed mode, real-world sites (no internet use in tests). Termux is covered by the native installer/launcher (armv7 + aarch64 smoke-tested); the full pytest suite is not run on-device. `python scripts/make_screenshots.py` regenerates the screenshots.
+Not tested automatically: macOS, Windows, headed mode, real-world sites (no internet use in tests), and Cloudflare itself (tests use a fake `cloudflared`). This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
 
 ## Publish to GitHub
 ```bash
 cd mcp-browser-agent
-git init -b main && git add -A && git commit -m "Initial release v0.1.0"   # (already done in this checkout)
+git init -b main && git add -A && git commit -m "Release v0.2.0"   # (already done in this checkout)
 git remote add origin git@github.com:NRXQuantum/mcp-browser-agent.git
 git push -u origin main
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-gh release create v0.1.0 --title "v0.1.0" --notes-file RELEASE_NOTES.md
+git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0
+gh release create v0.2.0 --title "v0.2.0" --notes-file RELEASE_NOTES.md
 # optional: python -m build && twine upload dist/*   (replace NRXQuantum in README/pyproject URLs first)
 ```
 

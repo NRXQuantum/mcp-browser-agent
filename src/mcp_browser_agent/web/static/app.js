@@ -1,39 +1,59 @@
 "use strict";
+// MCP Browser Agent live view. Strict CSP: no inline script/style; DOM is built with el() (text only, never innerHTML).
 const $ = (id) => document.getElementById(id);
-const el = (tag, attrs = {}, ...kids) => {            // DOM builder: text only, never innerHTML (page data is untrusted)
+const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === "class") e.className = v; else if (k.startsWith("on")) e[k] = v; else e.setAttribute(k, v); }
-  for (const c of kids) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  for (const c of kids) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : document.createTextNode(String(c)));
   return e;
 };
-let S = {}, ws = null, vw = 1280, vh = 800, tab = "activity", feed = [], sentMove = 0;
+const NS = "http://www.w3.org/2000/svg";
+const ICONS = {
+  pause: "M6 4h4v16H6zM14 4h4v16h-4z", play: "M6 4l14 8-14 8z", hand: "M9 11V5a2 2 0 014 0v6m0-3a2 2 0 014 0v4m0-1a2 2 0 014 0v3a7 7 0 01-7 7h-2a7 7 0 01-6-3l-2-3a2 2 0 013-2l2 2V8a2 2 0 014 0",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z", stop: "M6 6h12v12H6z", menu: "M4 6h16M4 12h16M4 18h16",
+  scroll: "M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4", right: "M5 3l6 16 2-7 7-2z", hold: "M12 3a4 4 0 014 4v6a4 4 0 01-8 0V7a4 4 0 014-4zM12 3v6", kbd: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10", rel: "M5 12h14M12 5l7 7-7 7"
+};
+const icon = (n) => { const s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "ic"); const p = document.createElementNS(NS, "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
+const setBtn = (id, ic, label) => { $(id).replaceChildren(icon(ic), el("span", { class: "lbl" }, label)); };
+
+let S = {}, ws = null, vw = 1280, vh = 800, tab = "activity", feed = [], sentMove = 0, reconnectT = null, wsEpoch = 0;
+const LS = { get: (k, d) => { try { const v = localStorage.getItem("mba_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("mba_" + k, JSON.stringify(v)); } catch { /* private mode */ } } };
+let autoTake = LS.get("auto_takeover", true);
+
+function toast(msg, kind = "", ms = 4500) {
+  const t = el("div", { class: "toast " + kind }, msg); $("toasts").append(t); setTimeout(() => t.remove(), ms);
+}
 const post = async (path, body) => {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" });
-  const j = await r.json().catch(() => ({})); if (!r.ok) alert(j.error || r.statusText); return j;
+  let r, j = {};
+  try { r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" }); j = await r.json().catch(() => ({})); }
+  catch (e) { toast("Network error: " + e.message, "error"); return { error: "network" }; }
+  if (!r.ok) toast(j.error || r.statusText, "error"); return j;
 };
 
 async function boot() {
   const frag = new URLSearchParams(location.hash.slice(1));
-  if (frag.get("token")) {                           // token travels in the URL fragment: never sent to any server, never logged
+  if (frag.get("token")) {                      // token travels in the URL fragment: never sent to a server, never logged
     history.replaceState(null, "", location.pathname);
     const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: frag.get("token") }) });
     if (!r.ok) $("loginErr").textContent = "Token rejected.";
   }
-  const r = await fetch("/api/state", { credentials: "same-origin" });
-  if (r.status === 401) { $("login").classList.remove("hidden"); return; }
+  let r; try { r = await fetch("/api/state", { credentials: "same-origin" }); } catch { reconnectT = setTimeout(boot, 2000); return; }
+  if (r.status === 401) { $("login").classList.remove("hidden"); $("app").classList.add("hidden"); return; }
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
   S = await r.json(); connect(); render();
 }
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
   const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: $("secret").value }) });
-  if (r.ok) { $("secret").value = ""; boot(); } else $("loginErr").textContent = (await r.json()).error || "failed";
+  if (r.ok) { $("secret").value = ""; $("loginErr").textContent = ""; boot(); } else $("loginErr").textContent = (await r.json().catch(() => ({}))).error || "failed";
 };
 
 function connect() {
+  if (ws && ws.readyState <= 1) return;
+  const my = ++wsEpoch;
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onopen = () => setStatus();
-  ws.onclose = () => { $("status").textContent = "disconnected"; setTimeout(boot, 2000); };
+  ws.onclose = () => { if (my !== wsEpoch) return; $("status").textContent = "reconnecting…"; clearTimeout(reconnectT); reconnectT = setTimeout(boot, 2000); };
   ws.onmessage = (m) => handle(JSON.parse(m.data));
 }
 function handle(ev) {
@@ -45,9 +65,13 @@ function handle(ev) {
     case "keys": $("keys").textContent = (ev.secret ? "🔒 " : "⌨ ") + ev.text; addFeed(ev); break;
     case "state": Object.assign(S, ev); render(); break;
     case "tabs": S.tabs = ev.tabs; renderTabs(); break;
-    case "nav": S.tabs = ev.tabs; $("urlbar").textContent = ev.url; renderTabs(); addFeed(ev); break;
-    case "approval": S.approvals = (S.approvals || []).filter(a => a.id !== ev.approval.id).concat(ev.approval); render(); if (tab !== "approvals") { tab = "approvals"; render(); } break;
+    case "nav": S.tabs = ev.tabs; $("urlbar").textContent = ev.url; $("urlbar").title = ev.url; renderTabs(); addFeed(ev); break;
+    case "approval": S.approvals = (S.approvals || []).filter(a => a.id !== ev.approval.id).concat(ev.approval); tab = "approvals"; openSheetIfMobile(); render(); notifyAttention("Approval needed"); break;
     case "approval_done": S.approvals = (S.approvals || []).filter(a => a.id !== ev.id); render(); break;
+    case "mouse_state": S.buttons = ev.buttons; renderHold(); break;
+    case "focus": onFocus(ev); break;
+    case "verification": onVerification(ev); break;
+    case "tunnel": S.tunnel = ev; if (tab === "add-ons") renderPanel(); break;
     default: addFeed(ev);
   }
 }
@@ -56,9 +80,9 @@ function moveCursor(x, y, ms) {
   c.style.transitionDuration = Math.min(ms || 0, 600) + "ms";
   c.style.left = (x / vw * 100) + "%"; c.style.top = (y / vh * 100) + "%";
 }
-function ripple(x, y) {
-  const r = el("div", { class: "ripple" }); r.style.left = (x / vw * 100) + "%"; r.style.top = (y / vh * 100) + "%";
-  $("stage").append(r); setTimeout(() => r.remove(), 700);
+function ripple(x, y, hold) {
+  const r = el("div", { class: "ripple" + (hold ? " hold" : "") }); r.style.left = (x / vw * 100) + "%"; r.style.top = (y / vh * 100) + "%";
+  $("stage").append(r); setTimeout(() => r.remove(), 1100);
 }
 function addFeed(ev) {
   let line = null;
@@ -76,24 +100,83 @@ function setStatus() {
   if (S.killed) { t = "STOPPED (kill switch)"; cls = "badge warn"; } else if (S.takeover) { t = "YOU have control"; cls = "badge warn"; } else if (S.paused) { t = "paused"; cls = "badge warn"; }
   b.textContent = t; b.className = cls;
 }
+
+// ---------- rendering ----------
+let lastVerif = false;
 function render() {
   const trusted = S.mode === "trusted";
   $("modeBadge").textContent = trusted ? "FULL CONTROL" : "SAFE"; $("modeBadge").className = "badge " + (trusted ? "trusted" : "safe");
   const bn = $("banner"); bn.classList.toggle("hidden", !trusted);
   bn.textContent = `⚠ FULL CONTROL: no per-action prompts. Scope: ${(S.trusted_scope || []).join(", ")}. Hard URL guards, audit log and STOP remain active.`;
-  $("btnPause").textContent = S.paused ? "Resume" : "Pause";
-  $("btnTake").textContent = S.takeover ? "Release control" : "Take over"; $("btnTake").classList.toggle("on", !!S.takeover);
-  $("btnMode").textContent = trusted ? "Back to SAFE" : "Full Control…";
-  $("btnStop").textContent = S.killed ? "Re-arm agent" : "■ STOP";
-  $("stage").className = S.takeover ? "takeover" : S.killed ? "killed" : "";
-  $("urlbar").textContent = S.url || ""; setStatus(); renderTabs(); renderNav(); renderPanel();
+  setBtn("btnPause", S.paused ? "play" : "pause", S.paused ? "Resume" : "Pause");
+  setBtn("btnTake", "hand", S.takeover ? "Release control" : "Take over"); $("btnTake").classList.toggle("on", !!S.takeover);
+  setBtn("btnMode", "shield", trusted ? "Back to SAFE" : "Full Control…");
+  setBtn("btnStop", "stop", S.killed ? "Re-arm agent" : "STOP");
+  $("btnPanel").replaceChildren(icon("menu"));
+  const v = S.verification;
+  $("stage").className = (S.takeover ? "takeover " : "") + (S.killed ? "killed " : "") + (v ? "verify" : "");
+  $("vbanner").classList.toggle("hidden", !v);
+  if (v) { $("vtext").textContent = `🧑 Human check (${v.kind}) — ${v.hint || "please complete it in the view below"}. The agent waits and resumes automatically.`; $("btnVSkip").textContent = "I'm done / skip"; }
+  lastVerif = !!v;
+  $("touchbar").classList.toggle("hidden", !S.takeover);
+  setChip("btnDrag", "scroll", "Drag = scroll", dragScroll); setChip("btnRight", "right", "Right-click", oneRight);
+  setChip("btnHold", "hold", holdMode ? "Holding — tap to release" : "Hold button", holdMode); setChip("btnKbd", "kbd", "Keyboard", kbdOpen);
+  setBtn("btnRelease", "rel", "Release held button"); $("btnRelease").classList.toggle("hidden", !(S.buttons || []).length);
+  renderHold();
+  $("urlbar").textContent = S.url || ""; $("urlbar").title = S.url || "";
+  setStatus(); renderTabs(); renderNav(); renderPanel();
 }
+function setChip(id, ic, label, on) { $(id).replaceChildren(icon(ic), label); $(id).setAttribute("aria-pressed", on ? "true" : "false"); }
+function renderHold() { $("holdBadge").classList.toggle("hidden", !(S.buttons || []).length); $("holdBadge").textContent = "Button held: " + (S.buttons || []).join(", "); $("btnRelease").classList.toggle("hidden", !(S.buttons || []).length); }
 function renderTabs() { const t = $("tabs"); t.replaceChildren(...(S.tabs || []).map(x => el("span", { class: x.active ? "active" : "" }, `${x.index}: ${x.url}`))); }
-const NAV = ["activity", "approvals", "tools", "domains", "plugins", "audit"];
+const NAV = ["activity", "approvals", "tools", "domains", "plugins", "add-ons", "settings", "audit"];
 function renderNav() {
   const n = $("navtabs");
-  n.replaceChildren(...NAV.map(k => el("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; renderNav(); renderPanel(); } },
+  n.replaceChildren(...NAV.map(k => el("button", { class: tab === k ? "on" : "", role: "tab", onclick: () => { tab = k; renderNav(); renderPanel(); } },
     k === "approvals" ? `approvals (${(S.approvals || []).length})` : k === "plugins" ? `plugins (${Object.keys(S.pending_plugins || {}).length})` : k)));
+}
+const copyLine = (text) => el("div", { class: "copyline" }, el("input", { readonly: "readonly", value: text, onfocus: (e) => e.target.select() }),
+  el("button", { onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied", "ok", 1500); } catch { toast("Select the text and copy it manually", "warn"); } } }, "Copy"));
+async function refresh() { try { S = { ...S, ...(await (await fetch("/api/state")).json()) }; } catch { /* offline */ } render(); }
+
+function addonCard(a) {
+  const t = S.tunnel || {};
+  const kids = [el("div", {}, el("b", {}, a.title), " ", el("span", { class: "pill " + (a.installed ? "ok" : "") }, a.installed ? "installed" : "not installed")),
+    el("div", { class: "muted" }, a.summary), el("div", { class: "muted" }, "⚠ " + a.warning)];
+  if (a.name === "cloudflare-tunnel" && a.installed) {
+    const lv = (t.targets && t.targets.live) || {};
+    kids.push(el("div", {}, "MCP status: ", el("span", { class: "pill " + (t.status === "running" ? "ok" : t.status === "error" ? "bad" : "warn") }, t.status || "stopped")));
+    if (t.transport !== "streamable-http") kids.push(el("div", { class: "err" }, "Server is running the stdio transport. Restart with --transport streamable-http (or --tunnel) to publish MCP."));
+    kids.push(el("div", { class: "muted" }, `Command (follows MCP port ${t.port}):`), copyLine(t.command || ""));
+    if (t.mcp_url) kids.push(el("div", {}, "Public MCP URL:"), copyLine(t.mcp_url), el("div", { class: "muted" }, "Paste this into Claude / Gemini / any MCP client as a remote (streamable HTTP) server." + (S.addons?.includes("external-access") ? " No token needed." : " Install the Token-Free add-on to skip the token header.")));
+    if (t.error) kids.push(el("div", { class: "err" }, t.error));
+    kids.push(el("div", { class: "muted" }, "The MCP tunnel publishes only /mcp. The live view is a separate, explicit opt-in and still requires sign-in."));
+    kids.push(el("div", {}, "Live-view tunnel: ", el("span", { class: "pill " + (lv.status === "running" ? "ok" : lv.status === "error" ? "bad" : "warn") }, lv.status || "stopped")));
+    if (lv.live_url) kids.push(el("div", {}, "Public live view:"), copyLine(lv.live_url + "/"), el("div", { class: "muted" }, "Open it and sign in with the live-view token/password. Origin checks accept this tunnel only while it runs."));
+    if (lv.error) kids.push(el("div", { class: "err" }, lv.error));
+  }
+  const btns = [];
+  if (a.name === "cloudflare-tunnel" && a.installed) {
+    const t = S.tunnel || {};
+    const lv = (t.targets && t.targets.live) || {};
+    const run = t.status === "running" || t.status === "starting";
+    const lvRun = lv.status === "running" || lv.status === "starting";
+    btns.push(el("button", { class: run ? "" : "primary", onclick: async () => { await post("/api/tunnel", { action: run ? "stop" : "start", target: "mcp" }); refresh(); } }, run ? "Stop MCP tunnel" : "▶ Start MCP tunnel"));
+    btns.push(el("button", { class: lvRun ? "" : "primary", onclick: async () => { await post("/api/tunnel", { action: lvRun ? "stop" : "start", target: "live" }); refresh(); } }, lvRun ? "Stop live-view tunnel" : "Publish live view (opt-in)"));
+  }
+  if (a.managed_by_config) btns.push(el("span", { class: "muted" }, "Enabled by config/CLI/env — remove it there."));
+  else if (a.installed) btns.push(el("button", { onclick: async () => { const j = await post("/api/addons", { action: "uninstall", name: a.name }); if (j.ok) { toast("Removed " + a.title, "ok"); refresh(); } } }, "Uninstall"));
+  else btns.push(el("button", { class: "primary", onclick: () => installModal(a) }, "Install…"));
+  kids.push(el("div", { class: "btns" }, ...btns));
+  return el("div", { class: "card item" + (a.installed ? "" : "") }, ...kids);
+}
+function installModal(a) {
+  const conf = el("input", { placeholder: `type ${a.phrase}`, autocomplete: "off" });
+  $("modalBox").replaceChildren(el("h3", {}, "Install: " + a.title), el("p", {}, a.summary), el("p", { class: "err" }, "⚠ " + a.warning),
+    el("label", {}, "To confirm, type: ", el("code", {}, a.phrase)), conf,
+    el("div", { class: "btns" }, el("button", { onclick: () => $("modal").classList.add("hidden") }, "Cancel"),
+      el("button", { class: "primary", onclick: async () => { const j = await post("/api/addons", { action: "install", name: a.name, confirm: conf.value }); if (j.ok) { $("modal").classList.add("hidden"); toast(a.title + " installed", "ok"); refresh(); } } }, "Install")));
+  $("modal").classList.remove("hidden"); conf.focus();
 }
 async function renderPanel() {
   const p = $("panel");
@@ -113,53 +196,213 @@ async function renderPanel() {
   } else if (tab === "domains") {
     const inp = el("input", { placeholder: "example.com or *.example.com" });
     const mk = (kind) => (S.domains?.[kind] || []).map(d => el("div", { class: "row" }, d, " ", el("button", { onclick: () => post("/api/domains", { action: "remove_" + kind, domain: d }).then(refresh) }, "remove")));
-    p.replaceChildren(el("div", {}, inp, el("button", { onclick: () => post("/api/domains", { action: "allow", domain: inp.value }).then(refresh) }, "allow"),
+    p.replaceChildren(el("div", { class: "btns" }, inp, el("button", { onclick: () => post("/api/domains", { action: "allow", domain: inp.value }).then(refresh) }, "allow"),
       el("button", { onclick: () => post("/api/domains", { action: "deny", domain: inp.value }).then(refresh) }, "block")),
       el("h4", {}, "Allowed"), ...mk("allow"), el("h4", {}, "Blocked"), ...mk("deny"),
       el("div", { class: "mut" }, "Private/loopback/metadata addresses and non-http(s) schemes are always blocked."));
   } else if (tab === "plugins") {
     const pend = Object.entries(S.pending_plugins || {}), ok = Object.entries(S.loaded_plugins || {});
     p.replaceChildren(el("div", { class: "mut" }, "Plugins are Python code. Review the file, then approve its exact hash. Any edit re-quarantines it."),
-      ...pend.map(([f, h]) => el("div", { class: "card" }, el("b", {}, f), el("div", { class: "mut" }, "sha256 " + h), el("button", { onclick: () => post("/api/plugins", { action: "approve", file: f, sha256: h }).then(refresh) }, "Approve this exact version"))),
-      ...ok.map(([f, h]) => el("div", { class: "row" }, "✔ " + f + " ", el("button", { onclick: () => post("/api/plugins", { action: "revoke", file: f }).then(refresh) }, "revoke"))),
+      ...pend.map(([f, h]) => el("div", { class: "card item" }, el("b", {}, f), el("div", { class: "mut" }, "sha256 " + h), el("div", { class: "btns" }, el("button", { onclick: () => post("/api/plugins", { action: "approve", file: f, sha256: h }).then(refresh) }, "Approve this exact version")))),
+      ...ok.map(([f]) => el("div", { class: "row" }, "✔ " + f + " ", el("button", { onclick: () => post("/api/plugins", { action: "revoke", file: f }).then(refresh) }, "revoke"))),
       ...Object.entries(S.plugin_errors || {}).map(([f, e]) => el("div", { class: "row err" }, f + ": " + e)));
+  } else if (tab === "add-ons") {
+    p.replaceChildren(el("div", { class: "muted" }, "Optional, human-only switches. The AI agent cannot install or remove these."), ...(S.addon_info || []).map(addonCard));
+  } else if (tab === "settings") {
+    const hv = el("input", { type: "checkbox", onchange: async (e) => { const j = await post("/api/settings", { human_verification: e.target.checked }); if (j.ok) { S.human_verification = j.human_verification; toast("Human-verification assistance " + (j.human_verification ? "ON" : "OFF"), "ok", 2000); } else e.target.checked = !!S.human_verification; } });
+    hv.checked = !!S.human_verification;
+    const at = el("input", { type: "checkbox", onchange: (e) => { autoTake = e.target.checked; LS.set("auto_takeover", autoTake); } }); at.checked = autoTake;
+    const th = el("input", { type: "checkbox", onchange: (e) => { LS.set("hide_hint", !e.target.checked); } }); th.checked = !LS.get("hide_hint", false);
+    p.replaceChildren(
+      el("label", { class: "switch card item" }, hv, el("span", {}, el("b", {}, "Human-verification assistance"), el("div", { class: "muted" }, "Detects CAPTCHA / “verify you are human” pages, pauses the agent, hands you control and resumes when you finish. It never solves them for you."))),
+      el("label", { class: "switch card item" }, at, el("span", {}, el("b", {}, "Tap the view to take over"), el("div", { class: "muted" }, "Touching the live view while the agent drives takes over first (that first touch is not forwarded)."))),
+      el("label", { class: "switch card item" }, th, el("span", {}, el("b", {}, "Show touch hints"))),
+      el("dl", { class: "kv" }, el("dt", {}, "Version"), el("dd", {}, S.version || ""), el("dt", {}, "MCP transport"), el("dd", {}, S.mcp_transport || ""),
+        el("dt", {}, "Compatibility mode"), el("dd", {}, S.stealth ? "on" : "off"), el("dt", {}, "Add-ons"), el("dd", {}, (S.addons || []).join(", ") || "none")));
   } else if (tab === "audit") {
     const r = await fetch("/api/audit"); const j = r.ok ? await r.json() : [];
     p.replaceChildren(...j.reverse().map(x => el("div", { class: "row" }, `#${x.seq} ${x.event} ${x.tool || ""} ${x.status || x.decision || x.state || ""} ${x.error || ""}`)));
   }
 }
 function card(a) {
-  return el("div", { class: "card" }, el("b", { class: "risk-" + a.risk }, `[${a.risk}] ${a.kind}`), el("div", {}, a.summary),
+  return el("div", { class: "card item attention" }, el("b", { class: "risk-" + a.risk }, `[${a.risk}] ${a.kind}`), el("div", {}, a.summary),
     el("pre", { class: "mut" }, JSON.stringify(a.details, null, 1).slice(0, 600)),
-    ...a.options.map(o => el("button", { class: o === "deny" ? "danger" : "", onclick: () => post("/api/approval", { id: a.id, decision: o }) }, o.replace("_", " "))));
+    el("div", { class: "btns" }, ...a.options.map(o => el("button", { class: o === "deny" ? "danger" : "", onclick: () => post("/api/approval", { id: a.id, decision: o }) }, o.replace("_", " ")))));
 }
-async function refresh() { S = { ...S, ...(await (await fetch("/api/state")).json()) }; render(); }
 
+// ---------- header buttons ----------
 $("btnPause").onclick = () => post("/api/control", { action: S.paused ? "resume" : "pause" });
 $("btnTake").onclick = () => post("/api/control", { action: S.takeover ? "takeover_off" : "takeover_on" }).then(() => $("stage").focus());
 $("btnStop").onclick = () => post("/api/control", { action: S.killed ? "rearm" : "stop" });
+$("btnVSkip").onclick = () => post("/api/control", { action: "takeover_off" });
+$("btnRelease").onclick = () => post("/api/control", { action: "release_buttons" });
+const openSheetIfMobile = () => { if (matchMedia("(max-width:900px)").matches) setSheet(true); };
+function setSheet(on) { document.body.classList.toggle("sheet", on); $("btnPanel").setAttribute("aria-expanded", on ? "true" : "false"); }
+$("btnPanel").onclick = () => setSheet(!document.body.classList.contains("sheet"));
+$("stageWrap").addEventListener("pointerdown", () => { if (document.body.classList.contains("sheet")) setSheet(false); });
 $("btnMode").onclick = () => {
   if (S.mode === "trusted") return post("/api/control", { action: "mode", mode: "safe" });
+  if (!(S.addons || []).includes("full-control")) {
+    const a = (S.addon_info || []).find(x => x.name === "full-control");
+    toast("FULL CONTROL needs the separate Full-Control add-on. Opening Add-ons…", "warn");
+    tab = "add-ons"; openSheetIfMobile(); render(); if (a) installModal(a); return;
+  }
   const scope = el("input", { value: "*", size: 30 }), conf = el("input", { placeholder: "type ENABLE FULL CONTROL", size: 30 });
   $("modalBox").replaceChildren(el("h3", {}, "⚠ Enable FULL CONTROL"),
     el("p", {}, "The agent will act WITHOUT asking for confirmation (including payments, uploads, cookie edits). Safeguards that stay on: audit log, STOP button, authentication, private-network/URL guards, executable-download blocking, sandboxed profile."),
     el("label", {}, "Allowed domains (comma-separated, * = any public site)"), scope, conf,
-    el("div", {}, el("button", { class: "danger", onclick: async () => { const j = await post("/api/control", { action: "mode", mode: "trusted", confirm: conf.value, scope: scope.value.split(",").map(s => s.trim()).filter(Boolean) }); if (j.ok) $("modal").classList.add("hidden"); } }, "Enable"),
-      el("button", { onclick: () => $("modal").classList.add("hidden") }, "Cancel")));
+    el("div", { class: "btns" }, el("button", { onclick: () => $("modal").classList.add("hidden") }, "Cancel"),
+      el("button", { class: "danger", onclick: async () => { const j = await post("/api/control", { action: "mode", mode: "trusted", confirm: conf.value, scope: scope.value.split(",").map(s => s.trim()).filter(Boolean) }); if (j.ok) $("modal").classList.add("hidden"); } }, "Enable")));
   $("modal").classList.remove("hidden");
 };
+$("modal").addEventListener("pointerdown", (e) => { if (e.target === $("modal")) $("modal").classList.add("hidden"); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("modal").classList.contains("hidden")) $("modal").classList.add("hidden"); });
 
-// ---- user takeover: forward real mouse/keyboard to the sandboxed browser -------------------
-const send = (m) => { if (S.takeover && ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
-const pos = (e) => { const r = $("screen").getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * vw, y: (e.clientY - r.top) / r.height * vh }; };
-const btn = (e) => ["left", "middle", "right"][e.button] || "left";
+// ---------- human verification feedback ----------
+let titleT = null; const baseTitle = document.title;
+function notifyAttention(msg) {
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch { /* unsupported */ }
+  clearInterval(titleT); let n = 0; titleT = setInterval(() => { document.title = (n++ % 2 ? "" : "🔔 " + msg + " — ") + baseTitle; if (n > 12 || !document.hidden && n > 4) { clearInterval(titleT); document.title = baseTitle; } }, 800);
+}
+function onVerification(ev) {
+  if (ev.state === "needed") { S.verification = { kind: ev.kind, hint: ev.hint, url: ev.url }; notifyAttention("Human check needed"); toast("Human verification needed — you have control", "warn", 7000); }
+  else { S.verification = null; toast("Verification cleared — agent resumed", "ok", 3000); }
+  render();
+}
+
+// ---------- takeover input: mouse, touch, pen via pointer events ----------
+const send = (m) => { if (S.takeover && ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; };
+const pos = (e) => { const r = $("screen").getBoundingClientRect(); return { x: Math.max(0, Math.min(vw, (e.clientX - r.left) / r.width * vw)), y: Math.max(0, Math.min(vh, (e.clientY - r.top) / r.height * vh)) }; };
+const btnName = (e) => ["left", "middle", "right"][e.button] || "left";
 const st = $("stage");
-st.addEventListener("mousemove", (e) => { const n = Date.now(); if (n - sentMove > 33) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } });
-st.addEventListener("mousedown", (e) => { st.focus(); if (S.takeover) { e.preventDefault(); send({ t: "mouse", type: "down", button: btn(e), ...pos(e) }); } });
-st.addEventListener("mouseup", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "mouse", type: "up", button: btn(e), ...pos(e) }); } });
+let dragScroll = false, oneRight = false, holdMode = false, kbdOpen = false, lastType = "mouse";
+let g = null;                      // active touch gesture
+let lastTap = { t: 0, x: 0, y: 0 };
+const LONG_MS = 450, SLOP = 10;
+
+function hint(msg) {
+  if (LS.get("hide_hint", false)) return;
+  const h = $("tapHint"); h.textContent = msg; h.classList.remove("hidden", "nudge"); void h.offsetWidth; h.classList.add("nudge");
+  clearTimeout(hint.t); hint.t = setTimeout(() => h.classList.add("hidden"), 3500);
+}
+$("tapHint").onclick = () => post("/api/control", { action: "takeover_on" });
+const tryAutoTake = () => {
+  if (S.killed) { toast("Agent is STOPPED. Re-arm it to take over.", "warn"); return true; }
+  if (autoTake) { post("/api/control", { action: "takeover_on" }).then(() => { toast("You have control — tap again to interact", "ok", 2500); st.focus(); }); }
+  else hint("Press “Take over” to interact");
+  return true;
+};
+
+st.addEventListener("pointerdown", (e) => {
+  lastType = e.pointerType;
+  if (!S.takeover) { if (e.pointerType !== "mouse" || e.button === 0) tryAutoTake(); return; }
+  e.preventDefault(); st.focus({ preventScroll: true });
+  if (e.pointerType === "mouse") {                                     // desktop: 1:1 mouse
+    try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    send({ t: "mouse", type: "move", ...pos(e) }); send({ t: "mouse", type: "down", button: btnName(e), ...pos(e) }); return;
+  }
+  if (g) return;                                                       // ignore 2nd finger
+  try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const p = pos(e);
+  g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, mode: "pending", p, t0: Date.now() };
+  g.timer = setTimeout(() => {                                         // long-press => press & hold, then drag
+    if (!g || g.mode !== "pending") return;
+    g.mode = "hold"; navigator.vibrate && navigator.vibrate(30);
+    send({ t: "mouse", type: "move", ...g.p }); send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...g.p }); ripple(g.p.x, g.p.y, true);
+  }, LONG_MS);
+}, { passive: false });
+
+st.addEventListener("pointermove", (e) => {
+  if (!S.takeover) return;
+  if (e.pointerType === "mouse") { const n = Date.now(); if (n - sentMove > 33) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } return; }
+  if (!g || e.pointerId !== g.id) return;
+  const moved = Math.hypot(e.clientX - g.sx, e.clientY - g.sy);
+  if (g.mode === "pending" && moved > SLOP) { clearTimeout(g.timer); g.mode = dragScroll ? "scroll" : "drag"; if (g.mode === "drag") { send({ t: "mouse", type: "move", ...g.p }); send({ t: "mouse", type: "down", button: "left", ...g.p }); } }
+  if (g.mode === "hold" || g.mode === "drag") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } }
+  else if (g.mode === "scroll") {
+    const r = $("screen").getBoundingClientRect(), k = vw / r.width;
+    send({ t: "mouse", type: "wheel", dx: (g.lx - e.clientX) * k, dy: (g.ly - e.clientY) * k, ...pos(e) });
+  }
+  g.lx = e.clientX; g.ly = e.clientY;
+}, { passive: false });
+
+const endPointer = (e, cancel) => {
+  if (!S.takeover) return;
+  if (e.pointerType === "mouse") { send({ t: "mouse", type: "up", button: btnName(e), ...pos(e) }); return; }
+  if (!g || e.pointerId !== g.id) return;
+  clearTimeout(g.timer); const gg = g; g = null; const p = pos(e);
+  if (gg.mode === "hold" || gg.mode === "drag") { send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "up", button: gg.mode === "hold" && oneRight ? "right" : "left", ...p }); if (oneRight) setRight(false); return; }
+  if (gg.mode === "scroll" || cancel) return;
+  tap(gg.p);                                                           // plain tap
+};
+st.addEventListener("pointerup", (e) => endPointer(e, false));
+st.addEventListener("pointercancel", (e) => endPointer(e, true));
+function tap(p) {
+  const now = Date.now(), dbl = now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 25 * vw / Math.max(1, $("screen").getBoundingClientRect().width);
+  lastTap = dbl ? { t: 0, x: 0, y: 0 } : { t: now, ...p };
+  const button = oneRight ? "right" : "left";
+  send({ t: "mouse", type: "move", ...p });
+  if (holdMode) {                                                      // Hold toggle: tap = press, next tap = release
+    const held = (S.buttons || []).includes(button);
+    send({ t: "mouse", type: held ? "up" : "down", button, ...p });
+    if (!held) ripple(p.x, p.y, true); setRight(false); return;
+  }
+  send({ t: "mouse", type: "down", button, count: dbl ? 2 : 1, ...p }); send({ t: "mouse", type: "up", button, count: dbl ? 2 : 1, ...p });
+  ripple(p.x, p.y); setRight(false);
+  setTimeout(() => send({ t: "focus_query" }), 250);
+}
 st.addEventListener("wheel", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "mouse", type: "wheel", dx: e.deltaX, dy: e.deltaY, ...pos(e) }); } }, { passive: false });
-st.addEventListener("contextmenu", (e) => { if (S.takeover) e.preventDefault(); });
+st.addEventListener("contextmenu", (e) => { e.preventDefault(); });
+st.addEventListener("dragstart", (e) => e.preventDefault());
 st.addEventListener("keydown", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "key", type: "down", key: e.key }); } });
 st.addEventListener("keyup", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "key", type: "up", key: e.key }); } });
 st.addEventListener("paste", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "text", text: e.clipboardData.getData("text") }); } });
+
+// touch chips
+function setRight(v) { oneRight = v; setChip("btnRight", "right", "Right-click", oneRight); }
+$("btnDrag").onclick = () => { dragScroll = !dragScroll; setChip("btnDrag", "scroll", "Drag = scroll", dragScroll); toast(dragScroll ? "One-finger drag now scrolls the page" : "One-finger drag now drags (press & move)", "", 2000); };
+$("btnRight").onclick = () => setRight(!oneRight);
+$("btnHold").onclick = () => { holdMode = !holdMode; setChip("btnHold", "hold", holdMode ? "Holding — tap to release" : "Hold button", holdMode); if (holdMode) toast("Tap = press and hold. Tap again to release.", "", 2500); };
+
+// ---------- mobile keyboard ----------
+const kbd = $("kbd"), SENT = "\u200b";                                  // sentinel char keeps Backspace detectable on Android
+const resetKbd = () => { kbd.value = SENT; try { kbd.setSelectionRange(1, 1); } catch { /* ignore */ } };
+function openKbd(info) {
+  kbd.setAttribute("inputmode", info?.inputmode || (info?.type === "number" ? "numeric" : info?.type === "email" ? "email" : info?.type === "url" ? "url" : info?.type === "tel" ? "tel" : "text"));
+  kbd.setAttribute("enterkeyhint", info?.multiline ? "enter" : "go");
+  kbd.style.pointerEvents = "auto"; resetKbd(); kbd.focus({ preventScroll: true }); kbdOpen = true; setChip("btnKbd", "kbd", "Keyboard", true);
+}
+function closeKbd() { kbd.blur(); kbd.style.pointerEvents = "none"; kbdOpen = false; setChip("btnKbd", "kbd", "Keyboard", false); }
+function onFocus(ev) {
+  if (!S.takeover) return;
+  if (ev.editable) {
+    if (lastType === "touch" || lastType === "pen" || matchMedia("(pointer:coarse)").matches) { openKbd(ev); }
+    else { $("btnKbd").classList.add("attn"); setTimeout(() => $("btnKbd").classList.remove("attn"), 3000); }
+  } else if (kbdOpen && lastType !== "mouse") closeKbd();
+}
+$("btnKbd").onclick = () => { if (kbdOpen) closeKbd(); else openKbd(null); };
+kbd.addEventListener("blur", () => { kbdOpen = false; setChip("btnKbd", "kbd", "Keyboard", false); });
+let composing = false;
+kbd.addEventListener("compositionstart", () => { composing = true; });
+kbd.addEventListener("compositionend", (e) => { composing = false; if (e.data) send({ t: "text", text: e.data }); resetKbd(); });
+kbd.addEventListener("beforeinput", (e) => {
+  if (composing || e.isComposing) return;
+  if (e.inputType === "insertText" && e.data) { e.preventDefault(); send({ t: "text", text: e.data }); }
+  else if (e.inputType === "insertFromPaste" || e.inputType === "insertReplacementText") { e.preventDefault(); if (e.data) send({ t: "text", text: e.data }); }
+  else if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") { e.preventDefault(); send({ t: "key", type: "press", key: "Enter" }); setTimeout(() => send({ t: "focus_query" }), 300); }
+  else if (e.inputType === "deleteContentBackward") { e.preventDefault(); send({ t: "key", type: "press", key: "Backspace" }); }
+  else if (e.inputType === "deleteContentForward") { e.preventDefault(); send({ t: "key", type: "press", key: "Delete" }); }
+});
+kbd.addEventListener("input", () => { if (!composing) { const v = kbd.value.replace(SENT, ""); if (v) send({ t: "text", text: v }); resetKbd(); } });   // fallback for keyboards that skip beforeinput
+kbd.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.key === "Process" || e.key === "Unidentified") return;
+  const special = e.key.length > 1 || e.ctrlKey || e.metaKey || e.altKey;
+  if (special) {
+    e.preventDefault();
+    const mods = ["Control", "Meta", "Alt", "Shift"];
+    const key = mods.includes(e.key) ? e.key : [e.ctrlKey && "Control", e.metaKey && "Meta", e.altKey && "Alt", e.shiftKey && e.key.length > 1 && "Shift", e.key].filter(Boolean).join("+");
+    send({ t: "key", type: "press", key });
+    if (e.key === "Tab") setTimeout(() => send({ t: "focus_query" }), 200);
+  }
+});
 boot();

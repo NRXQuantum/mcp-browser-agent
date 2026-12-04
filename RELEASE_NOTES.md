@@ -1,3 +1,42 @@
+# v0.2.0
+
+Adds separate, human-only add-ons while keeping the security model and all
+previous functionality. **106 tests pass** in the audit environment
+(Android/Termux aarch64, Python 3.14, system Chromium).
+
+## Add-ons (never reachable by the agent)
+- `external-access` — token-free MCP endpoint for clients that cannot send an
+  `Authorization` header. Host allow-list, no-browser-Origin rule, rate limiting
+  and the authenticated live view remain enforced.
+- `full-control` — enables the SAFE → FULL CONTROL switch in the live view/API
+  (still requires the typed phrase). Removing it drops back to SAFE at once.
+- `cloudflare-tunnel` — one-click public HTTPS quick tunnel. The command is
+  derived from the configured port and includes the required
+  `--http-host-header localhost:<port>`. The MCP endpoint is published by
+  default; the authenticated live view is a separate explicit opt-in
+  (`--tunnel-live` / `tunnel --live`) and keeps its sign-in, Host/Origin checks
+  and rate limiting.
+
+Install/list from the CLI (`mcp-browser-agent addon ...`), the authenticated live
+view (typed confirmation phrase), or declaratively (`addons:` / `MBA_ADDONS`).
+State is stored in `state.json`; all installs, tunnel starts and stops are audited.
+
+## Browser hardening, mobile and verification
+- Mobile live view: touch/click, drag, long press, mouse down/up, touch-to-mouse
+  and automatic keyboard focus over the real WebSocket path.
+- Stealth compatibility flags, redirect-hop stability, explicit mouse
+  hold/release and `release_all_inputs`.
+- CAPTCHA/human-verification detection hands off to the human; it never solves
+  or bypasses a challenge.
+- New tools documented in `docs/TOOLS.md`.
+
+## Docs, installers and compatibility
+- `docs/ADDONS.md`, `docs/COMPATIBILITY.md`; README/TOOLS/PLUGINS updated to
+  describe what is actually implemented and tested.
+- Installer flags `--addons` and `--tunnel` (`-Addons`, `-Tunnel` on Windows).
+- Real public quick-tunnel verification for the token-free MCP endpoint and the
+  opt-in authenticated live view (see `docs/COMPATIBILITY.md`).
+
 # v0.1.0
 
 First release. Security-first MCP browser server: 111 tools (22 core, 89 opt-in),

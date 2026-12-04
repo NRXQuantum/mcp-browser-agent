@@ -1,3 +1,5 @@
+from typing import Literal
+
 from ..plugins import tool
 from ..runtime import ToolError
 
@@ -54,3 +56,44 @@ async def mouse_wheel(ctx, dx: float = 0, dy: float = 300) -> str:
     """Raw wheel event at the current pointer position."""
     await (await ctx.page()).mouse.wheel(dx, dy)
     return "Wheeled."
+
+
+@tool(group="interaction", scope="browser.input", risk="medium",
+      security="Presses (and HOLDS) a mouse button inside the sandboxed page. Auto-released on STOP / end of takeover; "
+               "pair every mouse_down with mouse_up.")
+async def mouse_down(ctx, x: float = -1, y: float = -1, button: Literal["left", "right", "middle"] = "left") -> str:
+    """Press and hold a mouse button (at x,y if given, else at the current pointer position). Release with mouse_up."""
+    page = await ctx.page()
+    await ctx.browser.mouse_down(page, x if x >= 0 else None, y if y >= 0 else None, button)
+    return f"{button} button is DOWN at {round(ctx.browser.cursor[0])},{round(ctx.browser.cursor[1])}. Call mouse_up to release."
+
+
+@tool(group="interaction", scope="browser.input", risk="medium", security="Releases a mouse button inside the sandboxed page.")
+async def mouse_up(ctx, x: float = -1, y: float = -1, button: Literal["left", "right", "middle"] = "left") -> str:
+    """Release a held mouse button (optionally moving to x,y first - e.g. to drop at a target)."""
+    page = await ctx.page()
+    await ctx.browser.mouse_up(page, x if x >= 0 else None, y if y >= 0 else None, button)
+    return f"{button} button released at {round(ctx.browser.cursor[0])},{round(ctx.browser.cursor[1])}."
+
+
+@tool(group="interaction", scope="browser.input", risk="medium",
+      security="Press-move-release with the left button inside the page (drag by coordinates, e.g. sliders/canvas).")
+async def drag_by_coordinates(ctx, from_x: float, from_y: float, to_x: float, to_y: float, hold_ms: int = 150) -> str:
+    """Press at (from_x, from_y), move with a human-like path, hold briefly, release at (to_x, to_y)."""
+    import asyncio
+    page = await ctx.page()
+    b = ctx.browser
+    await b.mouse_down(page, from_x, from_y, "left")
+    try:
+        await b.move_mouse(page, to_x, to_y)
+        await asyncio.sleep(max(0, min(hold_ms, 5000)) / 1000)
+    finally:
+        await b.mouse_up(page, to_x, to_y, "left")
+    return "Dragged."
+
+
+@tool(group="interaction", scope="browser.input", security="Releases held mouse buttons only (safety net).")
+async def release_all_inputs(ctx) -> str:
+    """Release every mouse button that is still held down."""
+    await ctx.browser.release_all()
+    return "All mouse buttons released."

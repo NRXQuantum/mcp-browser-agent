@@ -19,6 +19,7 @@ Every non-core tool is **disabled by default**. In SAFE mode `high`/`critical` t
 
 | Tool | Risk | Scope | Parameters | Security-review note |
 |---|---|---|---|---|
+| `check_verification` — Report whether a human-verification challenge (CAPTCHA, 'are you human?') is showing. | low | `meta.read` | `wait_seconds: float`? | Read-only. Reports whether a CAPTCHA/human-check is waiting for the USER; the agent can never solve it. |
 | `click` — Click an element (ref from snapshot, or CSS/text selector) or raw viewport coordinates x,y. | medium | `browser.input` | `ref: str`?, `selector: str`?, `x: float`?, `y: float`?, `button: Literal`?, `double: bool`? | Moves a real mouse pointer. SAFE mode asks before password/payment/financial-looking targets. Native file pickers are not reachable. |
 | `close_tab` — Close tab `index` (default: active). | low | `tabs.write` | `index: int`? | Closes a tab (not the last one). |
 | `get_status` — Mode, kill-switch/pause/takeover state, URL and tabs. Poll this when told the user has control. | low | `meta.read` | - | Read-only status. |
@@ -98,10 +99,14 @@ Every non-core tool is **disabled by default**. In SAFE mode `high`/`critical` t
 | Tool | Risk | Scope | Parameters | Security-review note |
 |---|---|---|---|---|
 | `drag_and_drop` — Drag one element onto another (human-like pointer path). | medium | `browser.input` | `from_ref: str`, `to_ref: str` | Pointer/keyboard inside the sandboxed page only. |
+| `drag_by_coordinates` — Press at (from_x, from_y), move with a human-like path, hold briefly, release at (to_x, to_y). | medium | `browser.input` | `from_x: float`, `from_y: float`, `to_x: float`, `to_y: float`, `hold_ms: int`? | Press-move-release with the left button inside the page (drag by coordinates, e.g. sliders/canvas). |
 | `focus_element` — Focus an element. | low | `browser.input` | `ref: str`?, `selector: str`? | Focus only. |
 | `hotkey` — Press a chord, e.g. ['ControlOrMeta','F'] or ['Shift','Tab']. | low | `browser.input` | `keys: list` | Key chord inside the page; cannot reach OS shortcuts. |
+| `mouse_down` — Press and hold a mouse button (at x,y if given, else at the current pointer position). Release with mouse_up. | medium | `browser.input` | `x: float`?, `y: float`?, `button: Literal`? | Presses (and HOLDS) a mouse button inside the sandboxed page. Auto-released on STOP / end of takeover; pair every mouse_down with mouse_up. |
 | `mouse_move` — Move the pointer to viewport coordinates. | low | `browser.input` | `x: float`, `y: float` | Moves the pointer only. |
+| `mouse_up` — Release a held mouse button (optionally moving to x,y first - e.g. to drop at a target). | medium | `browser.input` | `x: float`?, `y: float`?, `button: Literal`? | Releases a mouse button inside the sandboxed page. |
 | `mouse_wheel` — Raw wheel event at the current pointer position. | low | `browser.input` | `dx: float`?, `dy: float`? | Pointer wheel only. |
+| `release_all_inputs` — Release every mouse button that is still held down. | low | `browser.input` | - | Releases held mouse buttons only (safety net). |
 | `scroll_into_view` — Scroll an element into view. | low | `browser.input` | `ref: str`?, `selector: str`? | Scroll only. |
 
 ## media  (opt-in)

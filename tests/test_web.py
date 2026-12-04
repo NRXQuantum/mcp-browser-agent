@@ -119,7 +119,11 @@ async def test_mode_switch_requires_confirm_phrase_and_is_audited(live):
         h = {"Origin": live.origin}
         assert (await c.post("/api/control", json={"action": "mode", "mode": "trusted"}, headers=h)).status_code == 400
         assert live.rt.mode == "safe"
-        r = await c.post("/api/control", json={"action": "mode", "mode": "trusted", "confirm": "ENABLE FULL CONTROL", "scope": ["127.0.0.1"]}, headers=h)
+        body = {"action": "mode", "mode": "trusted", "confirm": "ENABLE FULL CONTROL", "scope": ["127.0.0.1"]}
+        r = await c.post("/api/control", json=body, headers=h)            # separate add-on not installed -> refused
+        assert r.status_code == 400 and "add-on" in r.json()["error"] and live.rt.mode == "safe"
+        live.rt.addons.install("full-control", who="test")
+        r = await c.post("/api/control", json=body, headers=h)
         assert r.status_code == 200 and live.rt.mode == "trusted" and live.rt.trusted_scope == ["127.0.0.1"]
         assert (await c.post("/api/control", json={"action": "mode", "mode": "safe"}, headers=h)).status_code == 200
         assert live.rt.mode == "safe"
@@ -249,6 +253,7 @@ async def test_live_view_ui_in_real_browser(live, site, tmp_path):
     """Open the actual live-view page, log in with the URL-fragment token, watch the agent, take over."""
     rt, bm = live.rt, live.bm
     rt.allowed_once.add("127.0.0.1")
+    rt.addons.install("full-control", who="test")
     async with async_playwright() as pw:
         b = await pw.chromium.launch(args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width": 1500, "height": 900})

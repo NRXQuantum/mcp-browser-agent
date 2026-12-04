@@ -30,6 +30,7 @@ class ToolSpec:
     source: str = "builtin"
     description: str = ""
     secret_args: tuple = ()
+    wait_human: bool = True      # False: callable while the user has paused/taken over (status-type tools)
 
     @property
     def signature(self) -> inspect.Signature:
@@ -46,7 +47,8 @@ class ToolSpec:
 
 
 def tool(*, group: str, scope: str, security: str, risk: str = "low", core: bool = False,
-         confirm: bool = False, name: str | None = None, timeout: int = 60, secret_args: tuple = ()):
+         confirm: bool = False, name: str | None = None, timeout: int = 60, secret_args: tuple = (),
+         wait_human: bool = True):
     """Declare a tool. `security` (a review note) and `scope` (a permission scope) are mandatory."""
     if risk not in RISKS:
         raise ValueError(f"risk must be one of {RISKS}")
@@ -55,7 +57,7 @@ def tool(*, group: str, scope: str, security: str, risk: str = "low", core: bool
 
     def deco(fn: Callable) -> Callable:
         fn.__mba_tool__ = ToolSpec(name or fn.__name__, fn, group, risk, scope, security, core, confirm,
-                                   timeout, "builtin", inspect.getdoc(fn) or "", tuple(secret_args))
+                                   timeout, "builtin", inspect.getdoc(fn) or "", tuple(secret_args), wait_human)
         return fn
     return deco
 

@@ -176,7 +176,7 @@ python -m pip --version >/dev/null 2>&1 || die "pip is missing in the venv; try:
 
 # Termux patches pip: 'pip install --upgrade pip' is intentionally forbidden.
 # We keep the packaged pip and only make sure the build backend is available.
-python -m pip install --disable-pip-version-check --quiet "hatchling>=1" 2>/dev/null \
+python -m pip install --disable-pip-version-check --quiet "hatchling>=1" editables 2>/dev/null \
   || warn "could not pre-install hatchling; pip build isolation will fetch it"
 
 # ---------------------------------------------------------------- pydantic-core

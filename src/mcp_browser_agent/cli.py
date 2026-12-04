@@ -8,7 +8,7 @@ import signal
 import sys
 
 from . import __version__
-from .config import load_settings, new_token
+from .config import load_or_create_token, load_settings, new_token
 
 BANNER_TRUSTED = """
 ##############################################################################
@@ -53,12 +53,30 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--insecure-http-remote", action="store_true", help="DANGEROUS: plain HTTP on a non-loopback host")
     s.add_argument("--allowed-host", action="append", dest="allowed_hosts", help="extra Host header[:port] accepted (tunnels/proxies)")
     s.add_argument("--no-open-hint", action="store_true")
+    s.add_argument("--no-human-verification", dest="human_verification", action="store_const", const=False, default=None,
+                   help="turn OFF the CAPTCHA/human-check assistance (default: on)")
+    s.add_argument("--no-stealth", dest="stealth", action="store_const", const=False, default=None,
+                   help="turn OFF the browser-compatibility fixes (webdriver flag, HeadlessChrome UA, ...)")
+    s.add_argument("--user-agent"); s.add_argument("--locale", help="e.g. en-US, bn-BD"); s.add_argument("--timezone", help="e.g. Asia/Dhaka")
+    s.add_argument("--browser-channel", help="chromium (new headless), chrome or msedge")
+    s.add_argument("--addon", action="append", dest="addons", help="install an add-on for this run (repeatable): external-access, full-control, cloudflare-tunnel")
+    s.add_argument("--tunnel", dest="tunnel", action="store_const", const=True, default=None,
+                   help="publish the MCP endpoint through a Cloudflare quick tunnel (implies streamable-http + the cloudflare-tunnel add-on)")
+    s.add_argument("--tunnel-live", dest="tunnel_live", action="store_const", const=True, default=None,
+                   help="ALSO publish the authenticated live view (separate tunnel; still requires the live-view sign-in)")
+    s.add_argument("--persist-token", dest="persist_token", action="store_const", const=True, default=None,
+                   help="keep one stable live-view token across restarts (<home>/token)")
     t = sub.add_parser("tools", help="list tools"); add_common(t)
     pl = sub.add_parser("plugins", help="list / approve / revoke user plugins"); add_common(pl)
     pl.add_argument("action", choices=["list", "approve", "revoke"]); pl.add_argument("file", nargs="?")
     pl.add_argument("--sha256", help="hash you reviewed (approve fails if the file differs)")
     a = sub.add_parser("audit", help="verify the audit-log hash chain / tail it"); add_common(a)
     a.add_argument("action", choices=["verify", "tail"], nargs="?", default="verify")
+    ad = sub.add_parser("addon", help="list / install / uninstall add-ons (external-access, full-control, cloudflare-tunnel)"); add_common(ad)
+    ad.add_argument("action", choices=["list", "install", "uninstall"]); ad.add_argument("name", nargs="?")
+    tn = sub.add_parser("tunnel", help="standalone Cloudflare quick tunnel for the MCP port, or --live for the live-view port"); add_common(tn)
+    tn.add_argument("--mcp-port", type=int); tn.add_argument("--port", type=int); tn.add_argument("--print-command", action="store_true", help="only print the command")
+    tn.add_argument("--live", action="store_true", help="publish the live view port instead of the MCP port")
     d = sub.add_parser("docs", help="write docs/TOOLS.md from the registry"); add_common(d)
     d.add_argument("--out", default="docs/TOOLS.md")
     return ap
@@ -66,7 +84,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def settings_from(args):
     cli = {k: getattr(args, k, None) for k in ("host", "port", "transport", "mcp_port", "profile", "cdp_url", "browser_path",
-                                               "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts")}
+                                               "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
+                                               "human_verification", "stealth", "user_agent", "locale", "timezone", "browser_channel",
+                                               "addons", "tunnel", "tunnel_live", "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"
     if getattr(args, "trusted_scope", None):
@@ -78,7 +98,34 @@ def settings_from(args):
             cli[flag] = True
     if getattr(args, "enable_tools", None):
         cli["enabled_tools"] = args.enable_tools.split(",")
+    if cli.get("tunnel") or cli.get("tunnel_live"):   # a tunnel only makes sense for the HTTP transport
+        cli["transport"] = "streamable-http"
+        cli["addons"] = list(dict.fromkeys((cli.get("addons") or []) + ["cloudflare-tunnel"]))
     return load_settings(args.config, cli)
+
+
+async def start_tunnel(rt, target: str = "mcp") -> None:
+    """Start a quick tunnel and print its public URL as soon as cloudflared reports it."""
+    label = "live view" if target == "live" else "MCP endpoint"
+    try:
+        log(f"  Starting Cloudflare tunnel for the {label} (downloads cloudflared on first use) ...")
+        await rt.tunnel.start(who="cli", target=target)
+        t = rt.tunnel.get(target)
+        for _ in range(120):
+            await asyncio.sleep(0.5)
+            if t.url or t.status == "error":
+                break
+        if t.url:
+            if target == "live":
+                log(f"\n  PUBLIC LIVE VIEW:  {t.url}/  (sign-in with the live-view token/password is still required)")
+            else:
+                auth_note = "no token needed (external-access add-on)" if rt.addons.installed("external-access") else "send  Authorization: Bearer <token>"
+                log(f"\n  PUBLIC MCP URL:  {t.url}/mcp   ({auth_note})")
+            log(f"  Tunnel command: {' '.join(t.command)}\n")
+        else:
+            log(f"  [!] tunnel did not start: {t.error or 'timeout'}")
+    except ValueError as e:
+        log(f"  [!] tunnel: {e}")
 
 
 async def serve(args) -> None:
@@ -90,7 +137,8 @@ async def serve(args) -> None:
 
     settings = settings_from(args)
     rt = Runtime(settings)
-    token = settings.token or os.environ.get("MBA_TOKEN") or new_token()
+    stable = settings.persist_token or rt.addons.installed("external-access")
+    token = settings.token or os.environ.get("MBA_TOKEN") or (load_or_create_token(settings.home) if stable else new_token())
     password = settings.password or os.environ.get("MBA_PASSWORD")
     cert, key = settings.tls_cert, settings.tls_key
     if not settings.is_loopback_bind and not (cert and key) and not settings.insecure_http_remote:
@@ -137,9 +185,20 @@ async def serve(args) -> None:
             await bridge.mcp.run_stdio_async()
         else:
             from .mcp_http import run_http
-            log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (Authorization: Bearer <token>)\n")
-            await run_http(bridge, auth, settings)
+            if rt.addons.installed("external-access"):
+                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (TOKEN-FREE: external-access add-on is installed)")
+                log("  [!] Anyone who can reach this URL can drive the browser. SAFE mode still asks you before sensitive actions.\n")
+            else:
+                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (Authorization: Bearer <token>)\n")
+            if rt.addons.installed("external-access") and rt.mode == "trusted":
+                log("  [!!] Token-free access + FULL CONTROL: nobody is asked about anything. Strongly discouraged.")
+            if settings.tunnel:
+                tasks.append(asyncio.ensure_future(start_tunnel(rt)))
+            if settings.tunnel_live:
+                tasks.append(asyncio.ensure_future(start_tunnel(rt, "live")))
+            await run_http(bridge, auth, settings, rt)
     finally:
+        await rt.tunnel.stop_all()
         rt.audit.write("server_stopped")
         for t in tasks:
             t.cancel()
@@ -158,6 +217,60 @@ def main(argv=None) -> int:
             asyncio.run(serve(args))
         except KeyboardInterrupt:
             pass
+        return 0
+    if args.cmd == "tunnel":
+        from .tunnel import find_binary, tunnel_command
+        s = settings_from(args)
+        target = "live" if args.live else "mcp"
+        if args.mcp_port:
+            s.mcp_port = args.mcp_port
+        if args.port:
+            s.port = args.port
+        if args.print_command:
+            port = s.port if target == "live" else s.mcp_port
+            print(" ".join(tunnel_command(find_binary(s.home, s.cloudflared_path) or "cloudflared", port)))
+            return 0
+        from .runtime import Runtime
+        s.transport = "streamable-http"
+        rt = Runtime(s)
+
+        async def run_tunnel():
+            port = s.port if target == "live" else s.mcp_port
+            what = "live view" if target == "live" else "MCP"
+            log(f"Tunnelling {what} port {port} (start the server separately)")
+            await start_tunnel(rt, target)
+            t = rt.tunnel.get(target)
+            try:
+                while t.proc and t.proc.returncode is None:
+                    await asyncio.sleep(1)
+            finally:
+                await t.stop()
+        try:
+            asyncio.run(run_tunnel())
+        except KeyboardInterrupt:
+            pass
+        return 0
+    if args.cmd == "addon":
+        from .addons import KNOWN
+        from .runtime import Runtime
+        rt = Runtime(settings_from(args))
+        if args.action == "list":
+            for a in rt.addons.public():
+                print(f"{'installed' if a['installed'] else 'available':10} {a['name']:18} {a['title']}")
+            return 0
+        if args.name not in KNOWN:
+            print(f"name required; one of: {', '.join(KNOWN)}")
+            return 1
+        if args.action == "install":
+            rt.addons.install(args.name, who="cli")
+            print(f"installed {args.name}\n  note: {KNOWN[args.name].warning}")
+        else:
+            try:
+                rt.addons.uninstall(args.name, who="cli")
+            except ValueError as e:
+                print(e)
+                return 1
+            print(f"removed {args.name}")
         return 0
     if args.cmd in ("tools", "docs", "plugins", "audit"):
         from .runtime import Runtime

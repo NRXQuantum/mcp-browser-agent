@@ -1,35 +1,84 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>MCP Browser Agent — Live View</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<link rel="stylesheet" href="/static/app.css"></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MCP Browser Agent — Live View</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b0d12">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234c8dff'/%3E%3Cpath d='M9 9h14v14H9z' fill='none' stroke='white' stroke-width='2.4' stroke-linejoin='round'/%3E%3Ccircle cx='16' cy='16' r='3' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
 <body>
-<div id="login" class="hidden"><form id="loginForm"><h1>MCP Browser Agent</h1>
-  <p>Paste the access token (or password) shown in the server terminal.</p>
-  <input id="secret" type="password" autocomplete="off" placeholder="token or password" required>
-  <button>Sign in</button><div id="loginErr" class="err"></div></form></div>
+
+<div id="toasts" aria-live="polite" role="status"></div>
+
+<main id="login" class="hidden" aria-labelledby="loginTitle">
+  <form id="loginForm" class="card login-card">
+    <div class="brand big"><span class="logo" aria-hidden="true"></span><h1 id="loginTitle">MCP Browser Agent</h1></div>
+    <p class="muted">Paste the access token (or password) printed in the server terminal. Opening the full
+       <code>…/#token=…</code> link signs you in automatically.</p>
+    <label class="sr" for="secret">Token or password</label>
+    <input id="secret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="token or password" required>
+    <button class="primary" type="submit">Sign in</button>
+    <div id="loginErr" class="err" role="alert"></div>
+  </form>
+</main>
+
 <div id="app" class="hidden">
-  <div id="banner" class="hidden"></div>
-  <header>
+  <div id="banner" class="hidden" role="alert"></div>
+  <div id="vbanner" class="hidden" role="alert">
+    <span id="vtext"></span>
+    <span class="vactions"><button id="btnVSkip" class="ghost">Skip</button></span>
+  </div>
+
+  <header id="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">MCP Browser Agent</span></div>
     <span id="modeBadge" class="badge safe">SAFE</span>
-    <span id="status" class="badge">connecting…</span>
-    <span id="urlbar"></span>
-    <span class="spacer"></span>
-    <button id="btnPause">Pause</button>
-    <button id="btnTake">Take over</button>
-    <button id="btnMode">Full Control…</button>
-    <button id="btnStop" class="danger">■ STOP</button>
+    <span id="status" class="badge" aria-live="polite">connecting…</span>
+    <div id="urlbar" title=""></div>
+    <div class="spacer"></div>
+    <div class="actions">
+      <button id="btnPause" class="btn" aria-label="Pause the agent"></button>
+      <button id="btnTake" class="btn" aria-label="Take over the browser"></button>
+      <button id="btnMode" class="btn" aria-label="Change permission mode"></button>
+      <button id="btnStop" class="btn danger" aria-label="Emergency stop"></button>
+      <button id="btnPanel" class="btn icon-only" aria-label="Open the side panel" aria-expanded="false"></button>
+    </div>
   </header>
-  <main>
-    <section id="stageWrap">
-      <div id="tabs"></div>
-      <div id="stage" tabindex="0"><img id="screen" alt="browser view" draggable="false"><div id="cursor" class="hidden"></div></div>
-      <div id="keys"></div>
+
+  <div id="layout">
+    <section id="stageWrap" aria-label="Live browser view">
+      <div id="tabs" role="tablist" aria-label="Browser tabs"></div>
+      <div id="stageBox">
+        <div id="stage" tabindex="0" aria-label="Remote browser. When you have control, click, tap, drag and type here.">
+          <img id="screen" alt="Live view of the remote browser" draggable="false">
+          <div id="cursor" class="hidden"></div>
+          <div id="holdBadge" class="hidden">Button held</div>
+          <button id="tapHint" class="hidden" type="button"></button>
+        </div>
+      </div>
+      <div id="touchbar" class="hidden" role="toolbar" aria-label="Touch controls">
+        <button id="btnDrag" class="chip" aria-pressed="false"></button>
+        <button id="btnRight" class="chip" aria-pressed="false"></button>
+        <button id="btnHold" class="chip" aria-pressed="false"></button>
+        <button id="btnKbd" class="chip" aria-pressed="false"></button>
+        <button id="btnRelease" class="chip warn hidden"></button>
+      </div>
+      <div id="keys" aria-label="Typed keys"></div>
+      <textarea id="kbd" aria-label="Remote keyboard input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea>
     </section>
-    <aside>
-      <nav id="navtabs"></nav>
+
+    <aside id="side" aria-label="Control panel">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <nav id="navtabs" role="tablist"></nav>
       <div id="panel"></div>
     </aside>
-  </main>
+  </div>
 </div>
-<div id="modal" class="hidden"><div id="modalBox"></div></div>
-<script src="/static/app.js"></script></body></html>
+
+<div id="modal" class="hidden" role="dialog" aria-modal="true"><div id="modalBox" class="card"></div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

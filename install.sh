@@ -6,6 +6,8 @@
 # Optional flags (pass after `bash -s --`):
 #   --dir PATH        install directory (default: ~/mcp-browser-agent)
 #   --no-browser      skip Chromium (agent can use --cdp-url)
+#   --addons LIST     comma list of add-ons to enable: external-access,full-control,cloudflare-tunnel
+#   --tunnel          start with the one-click Cloudflare tunnel (public MCP URL)
 #   --no-run          install only; do not start the agent at the end
 #   --run             always start the agent at the end
 #   --repo SLUG       GitHub repository (default: NRXQuantum/mcp-browser-agent)
@@ -23,6 +25,8 @@ BRANCH="${MBA_BRANCH:-main}"
 DEST="${MBA_INSTALL_DIR:-$HOME/mcp-browser-agent}"
 RUN_MODE=auto
 WITH_BROWSER=1
+ADDONS=""
+TUNNEL=0
 SRC_ARG=""
 TMP_DIR=""
 
@@ -44,6 +48,8 @@ mcp-browser-agent — one-command installer (Termux / Linux / macOS)
 Options:
   --dir PATH        install directory (default: ~/mcp-browser-agent)
   --no-browser      skip Chromium (agent can use --cdp-url)
+  --addons LIST     comma list of add-ons to enable: external-access,full-control,cloudflare-tunnel
+  --tunnel          start with the one-click Cloudflare tunnel (public MCP URL)
   --no-run          install only
   --run             always start after install
   --repo SLUG       GitHub repository (default: NRXQuantum/mcp-browser-agent)
@@ -67,6 +73,9 @@ while [ $# -gt 0 ]; do
     --source)       [ $# -ge 2 ] || die "--source needs a path"; SRC_ARG="$2"; shift 2 ;;
     --source=*)     SRC_ARG="${1#*=}"; shift ;;
     --no-browser)   WITH_BROWSER=0; shift ;;
+    --addons)       [ $# -ge 2 ] || die "--addons needs a comma list"; ADDONS="$2"; shift 2 ;;
+    --addons=*)     ADDONS="${1#*=}"; shift ;;
+    --tunnel)       TUNNEL=1; shift ;;
     --run)          RUN_MODE=1; shift ;;
     --no-run)       RUN_MODE=0; shift ;;
     -y|--yes)       shift ;;
@@ -233,7 +242,7 @@ fi
 . .venv/bin/activate || die "could not activate the virtualenv"
 python -m pip install --disable-pip-version-check --quiet --upgrade pip >/dev/null 2>&1 || true
 log "Installing mcp-browser-agent and its dependencies ..."
-python -m pip install --disable-pip-version-check --quiet "hatchling>=1" >/dev/null 2>&1 || true
+python -m pip install --disable-pip-version-check --quiet "hatchling>=1" editables >/dev/null 2>&1 || true
 if ! python -m pip install --disable-pip-version-check --no-build-isolation -e .; then
   warn "editable install failed without build isolation; retrying with build isolation ..."
   python -m pip install --disable-pip-version-check -e . || die "pip install -e . failed"
@@ -257,7 +266,7 @@ BINDIR="$HOME/.local/bin"
 mkdir -p "$BINDIR" 2>/dev/null && ln -sf "$DEST/.venv/bin/mcp-browser-agent" "$BINDIR/mcp-browser-agent" 2>/dev/null || true
 
 ok "Installed to $DEST"
-printf '\nStart it with:\n  %b\n\n' "${C_BLUE}$DEST/.venv/bin/mcp-browser-agent serve --transport streamable-http --mcp-port 8766${C_RESET}" >&2
+printf '\nStart it with:\n  %b\n\nOptional (separate add-ons):\n  --addon external-access   token-free MCP\n  --tunnel                  one-click public Cloudflare URL\n  --addon full-control      allow SAFE -> FULL CONTROL from the Live View\n\n' "${C_BLUE}$DEST/.venv/bin/mcp-browser-agent serve --transport streamable-http --mcp-port 8766${C_RESET}" >&2
 case ":$PATH:" in
   *":$BINDIR:"*) ;;
   *) warn "Add $BINDIR to PATH to run 'mcp-browser-agent' from anywhere" ;;
@@ -265,5 +274,9 @@ esac
 
 if [ "$RUN_MODE" = 1 ]; then
   log "Starting the agent (live view + MCP); Ctrl+C stops it ..."
-  exec "$DEST/.venv/bin/mcp-browser-agent" serve --transport streamable-http --mcp-port 8766 --config "$DEST/config.yaml"
+  EXTRA=""
+  [ -n "$ADDONS" ] && for a in $(printf '%s' "$ADDONS" | tr ',' ' '); do EXTRA="$EXTRA --addon $a"; done
+  [ "$TUNNEL" = 1 ] && EXTRA="$EXTRA --tunnel"
+  # shellcheck disable=SC2086
+  exec "$DEST/.venv/bin/mcp-browser-agent" serve --transport streamable-http --mcp-port 8766 --config "$DEST/config.yaml" $EXTRA
 fi
