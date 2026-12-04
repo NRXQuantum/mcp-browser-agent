@@ -1,4 +1,7 @@
 # Plugin architecture
+> Plugins add **agent tools**. They are different from **add-ons**, which are human-only capability switches
+> (token-free MCP, FULL CONTROL switch, Cloudflare tunnel) and are never reachable by the agent. See
+> [ADDONS.md](ADDONS.md).
 * A tool is an `async def f(ctx, ...)` decorated with `@tool(group, scope, risk, security, ...)`. The JSON schema is derived
   from the type hints; the docstring becomes the description. `security` and `scope` are mandatory (decoration fails otherwise).
 * **Built-in tools** live in `src/mcp_browser_agent/tools/*.py` (auto-discovered). `core=True` tools are always on; everything

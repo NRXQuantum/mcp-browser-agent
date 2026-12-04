@@ -18,4 +18,9 @@ blocked_domains: []
 enabled_tools: []        # optional tools/groups to enable at startup, e.g. [cookies, forms, downloads]
 approval_timeout: 120    # seconds before an unanswered approval is DENIED
 max_download_mb: 100
+# Add-ons are separate, human-installed capability switches (see docs/ADDONS.md):
+addons: []               # e.g. [external-access, full-control, cloudflare-tunnel]
+tunnel: false            # start the MCP Cloudflare quick tunnel with the server (needs cloudflare-tunnel)
+tunnel_live: false       # ALSO publish the authenticated live view through a second tunnel (explicit opt-in)
+# cloudflared_path: /usr/bin/cloudflared   # custom binary (or env MBA_CLOUDFLARED)
 # Secrets: never put token/password here. Use env MBA_TOKEN / MBA_PASSWORD.
