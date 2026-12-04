@@ -5,6 +5,8 @@ A **security-first MCP server** that lets an AI agent drive a real (sandboxed) C
 * 116 tools: **23 core** (always on) + **93 opt-in** in 16 groups (cookies, storage, downloads, forms, network, emulation, dom, media, OCR, testing, productivity, …). [Tool reference](docs/TOOLS.md)
 * **SAFE mode (default)**: asks you before sensitive actions. **FULL CONTROL mode**: explicit opt-in, no per-action prompts, scoped, still audited and stoppable.
 * **Separate add-ons** (human-only, never reachable by the agent): token-free MCP access for connectors that cannot send headers, a runtime FULL CONTROL switch, and a one-click Cloudflare tunnel with a correct Host header for the configured port. [Add-ons](docs/ADDONS.md)
+* **Live view on desktop and mobile**: watch, pause/stop and take over, with touch gestures, long-press/hold, an automatic on-screen keyboard and a bottom-sheet control panel.
+* **Human-verification hand-off**: detects CAPTCHA / "are you human?" pages, hands control to you and never tries to solve or bypass them.
 * Python ≥ 3.10, MIT licensed. Built on the official MCP SDK + Playwright + Starlette (see [Credits](#credits--acknowledgements)).
 
 ![live view](docs/screenshots/live-view-safe.png)
@@ -48,6 +50,16 @@ Useful installer flags: `--dir PATH` (install location), `--no-browser`,
 `--no-run`, `--addons external-access,cloudflare-tunnel`, `--tunnel`; on Windows
 `-Dir`, `-NoBrowser`, `-NoRun`, `-Addons`, `-Tunnel`.
 
+Install and start with the public tunnel (add `external-access` only if your client cannot send the bearer header):
+```bash
+curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | bash -s -- \
+  --addons cloudflare-tunnel --tunnel
+```
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.ps1))) `
+  -Addons cloudflare-tunnel -Tunnel
+```
+
 ## Manual install
 ```bash
 git clone https://github.com/NRXQuantum/mcp-browser-agent && cd mcp-browser-agent
@@ -64,8 +76,8 @@ See [docs/TERMUX.md](docs/TERMUX.md).
 
 | OS | Status |
 |---|---|
-| Linux | **Code path tested via Termux/Android; CI matrix configured but not re-run in this audit** |
-| macOS / Windows | Same code, not run by hand in this audit; covered by the CI matrix in `.github/workflows/ci.yml`. Windows: use PowerShell; `chmod` hardening of files is best-effort |
+| Linux | **CI matrix** on `ubuntu-latest` (Python 3.10/3.12/3.13); the same code path was also exercised on Termux/Android |
+| macOS / Windows | **CI matrix** on `macos-latest` and `windows-latest` (Python 3.10/3.12/3.13); not run by hand in this audit. Windows: use PowerShell; `chmod` hardening of files is best-effort |
 | Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 106-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below), or deliberately publish the authenticated live view with the opt-in tunnel |
 
@@ -83,6 +95,30 @@ echo "port: 9000" > config.yaml && mcp-browser-agent serve --config config.yaml 
 ```
 Precedence: defaults < config file < `MBA_*` env < CLI flags. MCP-over-HTTP port: `--mcp-port`.
 
+### Configuration file, environment and flags
+The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.2.0 example:
+```yaml
+# config.yaml — run with: mcp-browser-agent serve --config config.yaml
+host: 127.0.0.1              # keep loopback (a non-loopback bind forces TLS)
+port: 8765                   # live view
+transport: streamable-http
+mcp_port: 8766
+mode: safe                   # safe | trusted (trusted = FULL CONTROL)
+human_verification: true
+addons: [external-access, cloudflare-tunnel]
+tunnel: true                 # start the MCP quick tunnel with the server
+tunnel_live: false           # also publish the live view (explicit opt-in)
+# cloudflared_path: /usr/bin/cloudflared
+```
+Every setting can also be an `MBA_<KEY>` environment variable (`MBA_PORT`, `MBA_MCP_PORT`,
+`MBA_HUMAN_VERIFICATION`, `MBA_ADDONS=external-access,cloudflare-tunnel`, `MBA_TUNNEL=1`, …).
+List values are YAML lists or comma-separated environment values; booleans accept
+`true/false/1/0/yes/on`. Put `token` and `password` in `MBA_TOKEN` / `MBA_PASSWORD`, not in the file.
+`persist_token: true` (or installing `external-access`) keeps one live-view token in `<home>/token` (0600)
+across restarts; otherwise a new token is generated each run. See
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for browser compatibility keys (`stealth`, `user_agent`,
+`locale`, `timezone`, `browser_channel`).
+
 ### Connect your agent
 **stdio** (Claude Desktop, Cursor, Claude Code, …):
 ```json
@@ -91,28 +127,72 @@ Precedence: defaults < config file < `MBA_*` env < CLI flags. MCP-over-HTTP port
 The live-view URL is printed on the server's **stderr** (stdout is reserved for MCP) — run it once in a terminal, or use a fixed `MBA_TOKEN`/`MBA_PASSWORD` in the client's `env` and open `http://127.0.0.1:8765`.
 **Streamable HTTP**: `MBA_TOKEN=… mcp-browser-agent serve --transport streamable-http --mcp-port 8766` → `http://127.0.0.1:8766/mcp` with header `Authorization: Bearer <token>`.
 
-### Watch, pause, stop, take over
-In the live view you see the page, the agent's **pointer, click ripples, typed keys** (secrets masked), tabs, the action feed, and the mode badge. Buttons: **Pause/Resume**, **■ STOP** (kill switch: cancels the running action, denies pending approvals, blocks all further calls until re-armed), **Take over** (your mouse, wheel, keyboard and paste go straight into the sandboxed browser while the agent waits; keystrokes are never logged) and **Release**. The side panel has approvals, tools (enable/disable), domains, plugins (hash approval) and the audit log.
+### Live View: watch, pause, stop, take over
+In the live view you see the page, the agent's **pointer, click ripples, typed keys** (secrets masked), tabs, the action feed, and the mode badge. Buttons: **Pause/Resume**, **■ STOP** (kill switch: cancels the running action, denies pending approvals, blocks all further calls until re-armed), **Take over** (your mouse, wheel, keyboard and paste go straight into the sandboxed browser while the agent waits; keystrokes are never logged) and **Release**. The side panel has approvals, tools (enable/disable), domains, plugins (hash approval), add-ons, settings and the audit log.
+
+**Phone / tablet.** After **Take over**, a touch bar appears: **Drag = scroll** (toggle one-finger drag between dragging and scrolling), **Right-click**, **Hold button** (tap to press, tap again to release), **Keyboard**, and **Release held button** (shown whenever a button is down). A tap is a click, a double-tap is a double-click, and a long press (~450 ms) presses and holds so you can drag. Tapping an editable field on a coarse-pointer device opens the on-screen keyboard automatically; the Keyboard chip toggles it manually. If **Tap the view to take over** is enabled in Settings, the first touch only takes control and is not forwarded. Ending takeover or pressing STOP releases any held buttons. On narrow screens the side panel becomes a bottom sheet.
+
+### Human verification (CAPTCHA / "are you human?")
+On by default. The live view watches for visible reCAPTCHA, hCaptcha, Cloudflare Turnstile and Arkose frames plus common interstitials (Google `/sorry`, Cloudflare "Just a moment…", PerimeterX "Press & Hold"). On detection it writes a `human_verification` audit event, shows a banner, vibrates/flashes the title, and switches to takeover (unless you already have control or the agent is stopped). Ordinary tool calls then wait for you and, after 30 s, return a clear "do not solve it" error; `check_verification(wait_seconds=…)` polls for up to 120 s. The project never solves, bypasses or outsources a challenge. When the challenge has been gone for two consecutive checks (about 2–4 s), the banner clears and, if the hand-off switched you to takeover, control is released and the agent resumes. Disable with `--no-human-verification`, `human_verification: false`, or the live-view **Settings** toggle (the toggle persists in `state.json` and overrides the startup default).
 
 ### Remote access (VPS)
 Keep `127.0.0.1` and tunnel: `ssh -L 8765:127.0.0.1:8765 user@server`, then open `http://localhost:8765/#token=…`. Binding to another interface forces TLS with a generated self-signed certificate (or pass `--tls-cert/--tls-key`); you must also add `--allowed-host name:port` for the Host header. Plain HTTP on a non-loopback host needs `--insecure-http-remote` (don't).
 
-### Add-ons: token-free MCP and one-click public URL
-Add-ons are separate capability switches only **you** can install — the agent has no tool that can touch them.
+### Add-ons: token-free MCP, runtime Full Control and one-click public URL
+Add-ons are separate capability switches only **you** can install — the agent has no tool that can list, install or remove them. Install only the ones you need:
+
+| Add-on | What it enables | Live-view confirmation phrase |
+|---|---|---|
+| `external-access` | Token-free MCP endpoint for clients that cannot send an `Authorization` header | `ENABLE TOKEN-FREE ACCESS` |
+| `full-control` | Runtime **SAFE → FULL CONTROL** switch; removing it drops back to SAFE immediately | `INSTALL FULL CONTROL` |
+| `cloudflare-tunnel` | One-click public HTTPS quick tunnel for the MCP endpoint, and separately for the live view | `ENABLE PUBLIC TUNNEL` |
+
 ```bash
 mcp-browser-agent addon list
-mcp-browser-agent addon install external-access        # token-free MCP (for clients that cannot send headers)
-mcp-browser-agent addon install cloudflare-tunnel      # public HTTPS quick tunnel
-mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --tunnel
+mcp-browser-agent addon install external-access
+mcp-browser-agent addon install full-control
+mcp-browser-agent addon install cloudflare-tunnel
 ```
-The tunnel command is built from the **current** port and adds the Host header the server requires:
-`cloudflared tunnel --url http://127.0.0.1:<mcp_port> --http-host-header localhost:<mcp_port> --no-autoupdate`.
-If `cloudflared` is missing it is downloaded from Cloudflare's official releases (or `pkg install cloudflared` on Termux);
-failures are shown instead of being hidden.
+`--addon NAME` (repeatable) enables an add-on for that run. `addons:` in the config file and `MBA_ADDONS=a,b` are declarative; declared add-ons cannot be removed from the live view. See [docs/ADDONS.md](docs/ADDONS.md) for lifecycle, storage and audit events.
 
-The MCP tunnel publishes **only** `/mcp`; the live view is not served there. To publish the authenticated live view too,
-use the separate, explicit opt-in `--tunnel-live` (or `mcp-browser-agent tunnel --live`, or the live-view Add-ons panel).
-It still enforces sign-in, Host/Origin checks and rate limiting, and its public Origin is accepted only while it runs.
+#### External Access — token-free MCP
+The streamable-HTTP MCP endpoint normally requires `Authorization: Bearer <token>`. With `external-access` installed the URL alone is enough, which is what hosted connectors need. The endpoint still binds loopback and keeps the Host allow-list, rejects browser requests that carry an `Origin` header, applies a global rate limit, and the live view keeps its own sign-in; SAFE approvals are unchanged.
+```bash
+mcp-browser-agent addon install external-access
+mcp-browser-agent serve --transport streamable-http --mcp-port 8766
+# -> http://127.0.0.1:8766/mcp (no token); add --tunnel for a public URL
+```
+**Treat the URL as a password.** Anyone who learns a token-free public MCP URL can drive the browser. Stop the tunnel when done, and do not combine token-free access with FULL CONTROL.
+
+#### Full Control — runtime mode switch
+The add-on enables the **SAFE → FULL CONTROL** switch in the authenticated live view/API. The switch still requires typing `ENABLE FULL CONTROL` and choosing a scope. Uninstalling `full-control` immediately returns the server to SAFE. Starting with `--trusted` is the separate CLI opt-in and does not require the add-on. FULL CONTROL removes per-action prompts but keeps the URL/SSRF guards, audit log, STOP switch, authentication and sandbox; there is no agent tool that can change modes.
+
+#### Cloudflare Tunnel — one-click public HTTPS URL
+The tunnel is always derived from the **current** configured port and adds the Host header both servers require:
+`cloudflared tunnel --url http://127.0.0.1:<port> --http-host-header localhost:<port> --no-autoupdate`.
+```bash
+mcp-browser-agent addon install cloudflare-tunnel
+mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --tunnel   # MCP only
+mcp-browser-agent tunnel                                                       # standalone; app already running
+mcp-browser-agent tunnel --live                                                # separate live-view tunnel
+mcp-browser-agent tunnel --port 9124 --live --print-command                    # inspect the exact argv
+```
+The public MCP URL is `https://<random>.trycloudflare.com/mcp`; it still uses the bearer token unless `external-access` is also installed. `--tunnel` implies `--transport streamable-http` and the `cloudflare-tunnel` add-on. The MCP tunnel serves **only** `/mcp` — `/` on that hostname is 404 by design.
+
+Publishing the authenticated live view is a separate, explicit opt-in (`--tunnel-live`, `tunnel --live`, or **Add-ons → Publish live view**). It starts a second tunnel to the live-view port. Sign-in, Host/Origin checks, rate limiting and CSP stay enforced; the tunnel's own Origin is accepted only while it runs. Prefer an SSH tunnel where possible. A TLS live-view bind is refused with a clear error; use SSH there.
+
+If `cloudflared` is missing, the manager downloads the official unmodified binary into `<home>/bin` (Termux tries `pkg install cloudflared` first). Set `cloudflared_path` or `MBA_CLOUDFLARED` to use your own. Download and startup failures are shown in the CLI and the Add-ons panel. Quick-tunnel hostnames are ephemeral; named tunnels and Cloudflare Access are not automated.
+
+Add-on configuration:
+```yaml
+addons: [external-access, cloudflare-tunnel]
+tunnel: true          # start the MCP tunnel with serve
+tunnel_live: false    # also publish the live view (explicit opt-in)
+cloudflared_path: null
+```
+```bash
+MBA_ADDONS=external-access,cloudflare-tunnel MBA_TUNNEL=1 mcp-browser-agent serve ...
+```
 See [docs/ADDONS.md](docs/ADDONS.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Permission modes
@@ -151,7 +231,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * 6 browser hardening/verification: stealth flags, mouse down/up + drag, CAPTCHA hand-off (never solved), redirect stability.
 * 2 touch/mobile: tap, drag, long press, touch-to-mouse and keyboard focus through the real WebSocket/UI path.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.
-Not tested automatically: macOS, Windows, headed mode, real-world sites (no internet use in tests), and Cloudflare itself (tests use a fake `cloudflared`). This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
+Not run by hand in this audit: macOS, Windows, headed mode and real-world sites (tests use local fixtures, not the internet); automated tests use a fake `cloudflared` rather than Cloudflare. This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
 
 ## Publish to GitHub
 ```bash
