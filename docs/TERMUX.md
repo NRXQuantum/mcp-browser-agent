@@ -26,6 +26,21 @@ safe. Add `--no-run` to install only:
 curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | bash -s -- --no-run
 ```
 
+To start with the public MCP tunnel (and optionally the authenticated live
+view) in that same command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | \
+  bash -s -- --addons cloudflare-tunnel --tunnel
+# also publish the live view through a second opt-in tunnel:
+curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.sh | \
+  bash -s -- --addons cloudflare-tunnel --tunnel --tunnel-live
+```
+
+On Termux the installer forwards these flags to `mcp-browser-agent-termux`;
+the launcher prints the **Public MCP URL** and, when running, the **Public Live
+View** URL once cloudflared reports them.
+
 If you already have a copy of this repository, use the local installer
 instead (no download):
 
@@ -81,7 +96,8 @@ That single command:
    port (an ephemeral profile under `$MBA_HOME`);
 2. starts `mcp-browser-agent serve` against it over CDP;
 3. prints the authenticated live-view URL (and opens it in the Android
-   browser when run from an interactive terminal);
+   browser when run from an interactive terminal), plus the public MCP URL
+   and/or public live-view URL when a tunnel is running;
 4. **stops both together** — Ctrl+C, closing the terminal, the agent
    exiting, or Chromium dying all tear down the other side.
 
@@ -95,6 +111,8 @@ Handy options (everything else is passed to `serve`):
 ```bash
 mcp-browser-agent-termux --open                 # open live view
 mcp-browser-agent-termux --no-open              # never open it
+mcp-browser-agent-termux --tunnel               # public MCP quick tunnel
+mcp-browser-agent-termux --tunnel --tunnel-live # public MCP + authenticated live view
 mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
 mcp-browser-agent-termux --port 8765 --mcp-port 8766
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
@@ -124,18 +142,26 @@ mcp-browser-agent serve --browser-path "$(command -v chromium-browser)"
 
 ## Remote MCP / live view
 
-Keep the loopback bind and tunnel it. For example, with an MCP client that
-needs a public HTTPS endpoint:
+Keep the loopback bind and use the built-in tunnel add-on, which derives the
+port and Host header automatically:
 
 ```bash
-cloudflared tunnel --url http://127.0.0.1:8766 \
-  --http-host-header localhost:8766
+mcp-browser-agent-termux --tunnel
+# prints e.g.  Public MCP URL: https://<random>.trycloudflare.com/mcp
 ```
 
-Send `Authorization: Bearer <token>` on `/mcp`. The token is the one in
-the printed live-view URL. For the live view itself use an SSH/Cloudflare
-tunnel and open the `#token=…` URL; never expose port 8765 publicly
-without TLS (binding to a non-loopback host forces a self-signed
+Send `Authorization: Bearer <token>` on `/mcp`. The token is the one in the
+printed live-view URL. To publish the authenticated live view through a second,
+explicitly opt-in tunnel:
+
+```bash
+mcp-browser-agent-termux --tunnel --tunnel-live
+# prints both  Public MCP URL: ...  and  Public Live View: ...
+```
+
+The public live view still requires the live-view token/password sign-in and
+accepts only its own Origin while the tunnel runs. Never expose port 8765
+publicly without TLS (binding to a non-loopback host forces a self-signed
 certificate; add `--allowed-host` for the proxy hostname).
 
 ## Autostart with Termux:Boot (optional)
@@ -156,6 +182,11 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   already passes `--no-sandbox` on Android. If you disabled it with
   `MBA_CHROMIUM_NO_SANDBOX=0`, re-enable it. Check
   `~/.local/share/mcp-browser-agent/chromium.log`.
+* **No public tunnel URL** — make sure the tunnel add-on is installed
+  (`mcp-browser-agent addon install cloudflare-tunnel`) and start with
+  `--tunnel` (or `--tunnel --tunnel-live`). The launcher now forwards the
+  installer's `--addons`/`--tunnel` flags; if cloudflared is missing it is
+  installed automatically, and download/startup errors are printed.
 * **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
   the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
 * **`pydantic_core` import error after `pkg upgrade python`** — the

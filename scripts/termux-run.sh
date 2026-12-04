@@ -35,6 +35,7 @@ Launcher options:
 
 Everything else is passed to `mcp-browser-agent serve`, e.g.:
   --port 8765  --mcp-port 8766  --transport streamable-http|stdio
+  --tunnel  --tunnel-live
   --trusted  --allowed-domain example.com  --enable-tools cookies,forms
 
 Default transport is streamable-http (single terminal, no MCP client needed
@@ -209,20 +210,37 @@ if [ "$OPEN_LIVE" = auto ]; then
   if [ -t 1 ] && command -v termux-open-url >/dev/null 2>&1; then OPEN_LIVE=1; else OPEN_LIVE=0; fi
 fi
 (
-  LIVE_URL=""
-  for _ in $(seq 1 120); do
-    LIVE_URL=$(grep -o 'http[^ ]*#token=[A-Za-z0-9_-]*' "$AGENT_LOG" 2>/dev/null | tail -n 1)
-    [ -n "$LIVE_URL" ] && break
-    kill -0 "$AGENT_PID" 2>/dev/null || exit 0
+  LIVE_URL=""; PUBLIC_MCP=""; PUBLIC_LIVE=""
+  LOCAL_PRINTED=0; MCP_PRINTED=0; LIVE_PRINTED=0
+  for _ in $(seq 1 180); do
+    if [ "$LOCAL_PRINTED" = 0 ]; then
+      LIVE_URL=$(grep -o 'http[^ ]*#token=[A-Za-z0-9_-]*' "$AGENT_LOG" 2>/dev/null | tail -n 1)
+      if [ -n "$LIVE_URL" ]; then
+        log "Live view: $LIVE_URL"
+        log "MCP endpoint: http://127.0.0.1:$(get_arg --mcp-port 2>/dev/null || echo 8766)/mcp  (Bearer token is in the live-view URL)"
+        if [ "$OPEN_LIVE" = 1 ]; then
+          termux-open-url "$LIVE_URL" >/dev/null 2>&1 || true
+        fi
+        LOCAL_PRINTED=1
+      fi
+    fi
+    if [ "$MCP_PRINTED" = 0 ]; then
+      PUBLIC_MCP=$(grep 'PUBLIC MCP URL:' "$AGENT_LOG" 2>/dev/null | grep -o 'https://[^ ]*' | tail -n 1)
+      if [ -n "$PUBLIC_MCP" ]; then
+        ok "Public MCP URL: $PUBLIC_MCP"
+        MCP_PRINTED=1
+      fi
+    fi
+    if [ "$LIVE_PRINTED" = 0 ]; then
+      PUBLIC_LIVE=$(grep 'PUBLIC LIVE VIEW:' "$AGENT_LOG" 2>/dev/null | grep -o 'https://[^ ]*' | tail -n 1)
+      if [ -n "$PUBLIC_LIVE" ]; then
+        ok "Public Live View: $PUBLIC_LIVE"
+        LIVE_PRINTED=1
+      fi
+    fi
+    kill -0 "$AGENT_PID" 2>/dev/null || break
     sleep 1
   done
-  if [ -n "$LIVE_URL" ]; then
-    log "Live view: $LIVE_URL"
-    log "MCP endpoint: http://127.0.0.1:$(get_arg --mcp-port 2>/dev/null || echo 8766)/mcp  (Bearer token is in the live-view URL)"
-    if [ "$OPEN_LIVE" = 1 ]; then
-      termux-open-url "$LIVE_URL" >/dev/null 2>&1 || true
-    fi
-  fi
 ) &
 URL_PID=$!
 

@@ -64,6 +64,8 @@ mcp-browser-agent addon install cloudflare-tunnel
 mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --tunnel
 # or standalone (the app server must already be running):
 mcp-browser-agent tunnel
+# Termux combined launcher:
+mcp-browser-agent-termux --tunnel
 ```
 
 The public MCP URL is `https://<random>.trycloudflare.com/mcp`. It uses the bearer token by default, or no token if
@@ -79,6 +81,8 @@ mcp-browser-agent serve --tunnel --tunnel-live
 # or, while the app runs:
 mcp-browser-agent tunnel --live
 # or in the live view: Add-ons → Publish live view
+# Termux combined launcher:
+mcp-browser-agent-termux --tunnel --tunnel-live
 ```
 
 This starts a **second** quick tunnel whose port is `--port` (live-view port), with the same Host-header fix. It is not a

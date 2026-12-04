@@ -47,8 +47,9 @@ idempotent: re-running upgrades the environment and keeps an existing
 wheels; on desktops they install Playwright's Chromium.
 
 Useful installer flags: `--dir PATH` (install location), `--no-browser`,
-`--no-run`, `--addons external-access,cloudflare-tunnel`, `--tunnel`; on Windows
-`-Dir`, `-NoBrowser`, `-NoRun`, `-Addons`, `-Tunnel`.
+`--no-run`, `--addons external-access,cloudflare-tunnel`, `--tunnel`,
+`--tunnel-live`; on Windows `-Dir`, `-NoBrowser`, `-NoRun`, `-Addons`, `-Tunnel`,
+`-TunnelLive`. On Termux these flags are forwarded to the combined launcher.
 
 Install and start with the public tunnel (add `external-access` only if your client cannot send the bearer header):
 ```bash
@@ -59,6 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/i
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/install.ps1))) `
   -Addons cloudflare-tunnel -Tunnel
 ```
+Add `--tunnel-live` (`-TunnelLive`) to publish the authenticated live view through a second tunnel as well.
 
 ## Manual install
 ```bash
@@ -78,7 +80,7 @@ See [docs/TERMUX.md](docs/TERMUX.md).
 |---|---|
 | Linux | **CI matrix** on `ubuntu-latest` (Python 3.10/3.12/3.13); the same code path was also exercised on Termux/Android |
 | macOS / Windows | **CI matrix** on `macos-latest` and `windows-latest` (Python 3.10/3.12/3.13); not run by hand in this audit. Windows: use PowerShell; `chmod` hardening of files is best-effort |
-| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 106-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
+| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 108-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below), or deliberately publish the authenticated live view with the opt-in tunnel |
 
 ## Run
@@ -155,6 +157,13 @@ mcp-browser-agent addon install cloudflare-tunnel
 ```
 `--addon NAME` (repeatable) enables an add-on for that run. `addons:` in the config file and `MBA_ADDONS=a,b` are declarative; declared add-ons cannot be removed from the live view. See [docs/ADDONS.md](docs/ADDONS.md) for lifecycle, storage and audit events.
 
+On Termux, the combined launcher accepts the same serve flags:
+```bash
+mcp-browser-agent-termux --tunnel                    # public MCP URL
+mcp-browser-agent-termux --tunnel --tunnel-live      # public MCP + authenticated live view
+```
+The launcher prints the **Public MCP URL** and **Public Live View** (when that tunnel is running) as soon as cloudflared reports them.
+
 #### External Access — token-free MCP
 The streamable-HTTP MCP endpoint normally requires `Authorization: Bearer <token>`. With `external-access` installed the URL alone is enough, which is what hosted connectors need. The endpoint still binds loopback and keeps the Host allow-list, rejects browser requests that carry an `Origin` header, applies a global rate limit, and the live view keeps its own sign-in; SAFE approvals are unchanged.
 ```bash
@@ -223,13 +232,14 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, streamed-media redirects, pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **106 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **108 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, config precedence, plugin hash quarantine/tamper/unload, no-shell check.
 * 21 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, cookie masking/export perms, JS guard, prompt-injection fencing, ~35 optional tools exercised.
 * 10 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, WebSocket auth + frames/cursor/click events, takeover input, and a **real-browser UI test** (fragment login, watch, take over typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
 * 16 add-ons/tunnel: add-on gating and typed phrases, token-free MCP over real HTTP, tunnel argv for every port, live-tunnel port + Origin registration, fake-cloudflared URL parsing, and authenticated live-view tunnel API.
 * 6 browser hardening/verification: stealth flags, mouse down/up + drag, CAPTCHA hand-off (never solved), redirect stability.
 * 2 touch/mobile: tap, drag, long press, touch-to-mouse and keyboard focus through the real WebSocket/UI path.
+* 2 installer/launcher: Termux add-on/tunnel flag hand-off and public MCP/live-view URL display.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.
 Not run by hand in this audit: macOS, Windows, headed mode and real-world sites (tests use local fixtures, not the internet); automated tests use a fake `cloudflared` rather than Cloudflare. This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
 

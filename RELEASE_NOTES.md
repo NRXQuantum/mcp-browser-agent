@@ -1,7 +1,7 @@
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all
-previous functionality. **106 tests pass** in the audit environment
+previous functionality. **108 tests pass** in the audit environment
 (Android/Termux aarch64, Python 3.14, system Chromium).
 
 ## Add-ons (never reachable by the agent)
@@ -33,7 +33,10 @@ State is stored in `state.json`; all installs, tunnel starts and stops are audit
 ## Docs, installers and compatibility
 - `docs/ADDONS.md`, `docs/COMPATIBILITY.md`; README/TOOLS/PLUGINS updated to
   describe what is actually implemented and tested.
-- Installer flags `--addons` and `--tunnel` (`-Addons`, `-Tunnel` on Windows).
+- Installer flags `--addons` and `--tunnel` (`-Addons`, `-Tunnel` on Windows);
+  `--tunnel-live` / `-TunnelLive` also publishes the authenticated live view.
+  On Termux these flags are forwarded to the combined launcher, which prints
+  the public MCP and live-view URLs when the tunnels come up.
 - Real public quick-tunnel verification for the token-free MCP endpoint and the
   opt-in authenticated live view (see `docs/COMPATIBILITY.md`).
 

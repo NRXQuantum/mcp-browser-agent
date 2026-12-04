@@ -23,7 +23,8 @@ param(
     [switch]$NoBrowser,
     [switch]$NoRun,
     [string]$Addons = "",     # e.g. "external-access,cloudflare-tunnel"
-    [switch]$Tunnel           # one-click public Cloudflare URL
+    [switch]$Tunnel,          # one-click public Cloudflare URL (MCP)
+    [switch]$TunnelLive       # also publish the authenticated live view (opt-in)
 )
 
 $ErrorActionPreference = "Stop"
@@ -149,7 +150,7 @@ Write-Host ""
 Write-Host "Start it with:" -ForegroundColor Cyan
 Write-Host "  `"$cmdPath`" serve --transport streamable-http --mcp-port 8766" -ForegroundColor Blue
 Write-Host ""
-Write-Host "Optional add-ons: --addon external-access (token-free MCP), --tunnel (public Cloudflare URL), --addon full-control" -ForegroundColor Gray
+Write-Host "Optional add-ons: --addon external-access (token-free MCP), --tunnel (public MCP URL), --tunnel-live (public live view), --addon full-control" -ForegroundColor Gray
 Write-Host ""
 
 if (-not $NoRun) {
@@ -157,5 +158,6 @@ if (-not $NoRun) {
     $extra = @()
     foreach ($a in ($Addons -split ",")) { if ($a.Trim()) { $extra += @("--addon", $a.Trim()) } }
     if ($Tunnel) { $extra += "--tunnel" }
+    if ($TunnelLive) { $extra += "--tunnel-live" }
     & $exe serve --transport streamable-http --mcp-port 8766 --config $config @extra
 }

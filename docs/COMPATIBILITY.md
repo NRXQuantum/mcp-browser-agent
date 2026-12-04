@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **106 passed**, 0 failed |
+| Full pytest suite | **108 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -18,6 +18,8 @@ Node 22, cloudflared installed on the device.
 | Cloudflare quick tunnel, **MCP** | PASS over the real public URL: token-free MCP `initialize` returned 200; browser-like `Origin` was rejected |
 | Cloudflare quick tunnel, **live view (opt-in)** | PASS over the real public URL: login page 200, unauthenticated state 401, login with the tunnel's public Origin 200, authenticated state 200, forged Origin 403 |
 | Tunnel command follows the configured port | PASS (MCP `--mcp-port`, live view `--port`; covered for several ports) |
+| Termux installer → launcher add-on/tunnel hand-off | PASS (`--addons`/`--tunnel`/`--tunnel-live` reach `termux-run.sh`) |
+| Public tunnel URLs in the Termux launcher | PASS (public MCP and live-view URLs parsed from the agent log) |
 
 Termux note: this host uses the native system Chromium. Playwright's bundled browser was not downloaded; the audit
 pointed Playwright at the installed Chromium and ran the same suite, so the Python/browser code paths are real.

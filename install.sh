@@ -8,6 +8,7 @@
 #   --no-browser      skip Chromium (agent can use --cdp-url)
 #   --addons LIST     comma list of add-ons to enable: external-access,full-control,cloudflare-tunnel
 #   --tunnel          start with the one-click Cloudflare tunnel (public MCP URL)
+#   --tunnel-live     also publish the authenticated live view (separate opt-in tunnel)
 #   --no-run          install only; do not start the agent at the end
 #   --run             always start the agent at the end
 #   --repo SLUG       GitHub repository (default: NRXQuantum/mcp-browser-agent)
@@ -27,6 +28,7 @@ RUN_MODE=auto
 WITH_BROWSER=1
 ADDONS=""
 TUNNEL=0
+TUNNEL_LIVE=0
 SRC_ARG=""
 TMP_DIR=""
 
@@ -50,6 +52,7 @@ Options:
   --no-browser      skip Chromium (agent can use --cdp-url)
   --addons LIST     comma list of add-ons to enable: external-access,full-control,cloudflare-tunnel
   --tunnel          start with the one-click Cloudflare tunnel (public MCP URL)
+  --tunnel-live     also publish the authenticated live view (separate opt-in tunnel)
   --no-run          install only
   --run             always start after install
   --repo SLUG       GitHub repository (default: NRXQuantum/mcp-browser-agent)
@@ -76,6 +79,7 @@ while [ $# -gt 0 ]; do
     --addons)       [ $# -ge 2 ] || die "--addons needs a comma list"; ADDONS="$2"; shift 2 ;;
     --addons=*)     ADDONS="${1#*=}"; shift ;;
     --tunnel)       TUNNEL=1; shift ;;
+    --tunnel-live)  TUNNEL_LIVE=1; shift ;;
     --run)          RUN_MODE=1; shift ;;
     --no-run)       RUN_MODE=0; shift ;;
     -y|--yes)       shift ;;
@@ -164,7 +168,11 @@ if is_termux; then
 
   if [ "$RUN_MODE" = 1 ]; then
     log "Starting Chromium + agent (Ctrl+C stops both) ..."
-    exec bash "$DEST/scripts/termux-run.sh"
+    TARGS=()
+    [ -n "$ADDONS" ] && for a in $(printf '%s' "$ADDONS" | tr ',' ' '); do TARGS+=(--addon "$a"); done
+    [ "$TUNNEL" = 1 ] && TARGS+=(--tunnel)
+    [ "$TUNNEL_LIVE" = 1 ] && TARGS+=(--tunnel-live)
+    exec bash "$DEST/scripts/termux-run.sh" "${TARGS[@]}"
   fi
   printf '\n%b\n' "${C_GREEN}Installed.${C_RESET} Start it with:" >&2
   printf '  %b\n\n' "${C_BLUE}mcp-browser-agent-termux${C_RESET}" >&2
@@ -266,7 +274,7 @@ BINDIR="$HOME/.local/bin"
 mkdir -p "$BINDIR" 2>/dev/null && ln -sf "$DEST/.venv/bin/mcp-browser-agent" "$BINDIR/mcp-browser-agent" 2>/dev/null || true
 
 ok "Installed to $DEST"
-printf '\nStart it with:\n  %b\n\nOptional (separate add-ons):\n  --addon external-access   token-free MCP\n  --tunnel                  one-click public Cloudflare URL\n  --addon full-control      allow SAFE -> FULL CONTROL from the Live View\n\n' "${C_BLUE}$DEST/.venv/bin/mcp-browser-agent serve --transport streamable-http --mcp-port 8766${C_RESET}" >&2
+printf '\nStart it with:\n  %b\n\nOptional (separate add-ons):\n  --addon external-access   token-free MCP\n  --tunnel                  one-click public Cloudflare URL\n  --tunnel-live             also publish the authenticated live view\n  --addon full-control      allow SAFE -> FULL CONTROL from the Live View\n\n' "${C_BLUE}$DEST/.venv/bin/mcp-browser-agent serve --transport streamable-http --mcp-port 8766${C_RESET}" >&2
 case ":$PATH:" in
   *":$BINDIR:"*) ;;
   *) warn "Add $BINDIR to PATH to run 'mcp-browser-agent' from anywhere" ;;
@@ -277,6 +285,7 @@ if [ "$RUN_MODE" = 1 ]; then
   EXTRA=""
   [ -n "$ADDONS" ] && for a in $(printf '%s' "$ADDONS" | tr ',' ' '); do EXTRA="$EXTRA --addon $a"; done
   [ "$TUNNEL" = 1 ] && EXTRA="$EXTRA --tunnel"
+  [ "$TUNNEL_LIVE" = 1 ] && EXTRA="$EXTRA --tunnel-live"
   # shellcheck disable=SC2086
   exec "$DEST/.venv/bin/mcp-browser-agent" serve --transport streamable-http --mcp-port 8766 --config "$DEST/config.yaml" $EXTRA
 fi
