@@ -13,6 +13,7 @@ from typing import Any
 
 _DEFAULT: dict[str, Any] = {
     "enabled_tools": [], "enabled_groups": [],
+    "disabled_tools": [], "disabled_groups": [],   # explicit opt-outs (built-in tools are ON by default)
     "approved_plugins": {},          # filename -> sha256
     "allow_domains": [], "deny_domains": [],
     "addons": {},                    # name -> {"installed_at": ts, "by": "live_view"|"cli"}

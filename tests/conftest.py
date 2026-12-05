@@ -1,14 +1,29 @@
 import asyncio
 import http.server
+import os
 import socket
+import sys
 import tempfile
 import threading
 
 import pytest
 
-from mcp_browser_agent.browser import BrowserManager
+from mcp_browser_agent.browser import BrowserManager, _on_termux, detect_browsers
 from mcp_browser_agent.config import Settings
 from mcp_browser_agent.runtime import Runtime, ToolError
+
+# On Termux/Android Playwright has no bundled browser and its Node driver rejects the
+# platform's default cache path. The system Chromium is launched directly instead.
+if _on_termux():
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
+
+
+def browser_launch_kwargs() -> dict:
+    if _on_termux():
+        exe = detect_browsers().get("chromium")
+        if exe:
+            return {"executable_path": exe}
+    return {}
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf5000000301010018dd8db00000000049454e44ae426082")
 

@@ -123,6 +123,25 @@ class UrlGuard:
         return host
 
 
+def is_loopback_host(host: str) -> bool:
+    """True for localhost / 127.0.0.0/8 / ::1 (including legacy IPv4 spellings)."""
+    try:
+        h = normalize_host(host)
+    except Blocked:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    ip = _legacy_ip(h)
+    if ip is None:
+        try:
+            ip = ipaddress.ip_address(h)
+        except ValueError:
+            return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
+
+
 def match_domain(host: str, patterns: list[str]) -> bool:
     """`example.com` = exact; `*.example.com` = any subdomain; `*` = everything."""
     host = host.lower()

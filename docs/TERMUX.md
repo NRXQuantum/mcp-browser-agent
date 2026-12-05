@@ -119,8 +119,12 @@ mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
 mcp-browser-agent-termux --port 8765 --mcp-port 8766
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
 mcp-browser-agent-termux --transport stdio
-mcp-browser-agent-termux --enable-tools cookies,forms
+mcp-browser-agent-termux --no-localhost         # block loopback dev servers again
 ```
+
+Termux always drives its system Chromium. Every built-in tool is enabled by
+default; disable any tool or group in the live view. `--enable-tools` remains
+available for the old opt-in allow-list (`tools_default_on: false`).
 
 Environment knobs for the launcher:
 
@@ -138,9 +142,11 @@ with the phone avoids an easy fingerprint mismatch.
 
 **Search engines.** Google often answers automated searches from a
 mobile/carrier IP with its `/sorry` "unusual traffic" page, even when the
-browser fingerprint is clean. The agent never solves that challenge; with
-`search_fallback` on (default) it retries the same query on DuckDuckGo and
-tells you. DuckDuckGo, Brave and Bing work normally from the same network.
+browser fingerprint is clean. The agent never solves that challenge; the
+live view shows a small badge, the agent pauses, and you can solve it in the
+shared view. With `search_fallback` on (default) it retries the same query on
+DuckDuckGo and tells you. DuckDuckGo, Brave and Bing work normally from the
+same network.
 Use `--no-search-fallback` to disable the retry, or
 `--search-fallback-engine brave` to pick a different fallback.
 

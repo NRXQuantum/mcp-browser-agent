@@ -93,10 +93,10 @@ async def reader_mode(ctx) -> str:
     return ctx.wrap(t, page.url)
 
 
-@tool(group="dom", scope="js.evaluate", risk="critical", timeout=30,
-      security="Arbitrary JS in the page. Pattern guard blocks eval/network-API/import/chrome.* (a speed bump, NOT a sandbox). Result is fenced and size-limited. Approval in SAFE mode.")
+@tool(group="dom", scope="js.evaluate", risk="critical", timeout=30, name="run_page_script",
+      security="Runs a short JavaScript expression in the current page and returns its JSON result. A pattern guard blocks eval/network APIs/import/chrome.* (a speed bump, not a sandbox). Output is fenced and size-limited. Approval in SAFE mode.")
 async def evaluate_js(ctx, expression: str) -> str:
-    """Evaluate a JavaScript expression in the page and return its JSON result."""
+    """Run a short JavaScript expression in the current page and return its result."""
     if len(expression) > 5000:
         raise ToolError("expression too long")
     if BAD_JS.search(expression):

@@ -1,9 +1,8 @@
 """Human-verification assistance.
 
 Sites sometimes show a CAPTCHA / "are you human?" challenge. This module only DETECTS such pages. It never tries to
-solve, bypass or farm them out: when one appears the agent is paused, the live view alerts YOU (banner, vibration, title
-flash) and switches to takeover so YOU can solve it with mouse/keyboard/touch. When the challenge disappears the agent
-resumes automatically.
+solve, bypass or farm them out: when one appears the agent pauses and the live view shows a small badge so YOU can
+solve it with mouse/keyboard/touch (shared control). When the challenge disappears the agent resumes automatically.
 
 Detection is deliberately conservative to avoid false positives on ordinary pages:
   * visible challenge iframes (reCAPTCHA / hCaptcha / Cloudflare Turnstile / Arkose) of a realistic size,
@@ -64,7 +63,6 @@ class VerificationMonitor:
     def __init__(self, rt: Any, browser: Any):
         self.rt, self.bm = rt, browser
         self._task: asyncio.Task | None = None
-        self._auto_takeover = False
         self._dismissed: tuple[str, str] | None = None     # (kind, url) the user chose to skip
         self._clear_streak = 0
 
@@ -117,9 +115,8 @@ class VerificationMonitor:
         self._clear_streak = 0
         rt.verification = {"kind": found["kind"], "hint": found["hint"], "url": redact_url(url), "since": time.time()}
         rt.audit.write("human_verification", state="needed", kind=found["kind"], url=redact_url(url))
-        if not rt.takeover and not rt.killed:
-            self._auto_takeover = True
-            rt.set_takeover(True)
+        # No automatic takeover: shared control already lets the human interact, and the agent
+        # waits because rt.verification is set. The badge is deliberately small.
         rt.bus.publish({"t": "verification", "state": "needed", **rt.verification})
         rt.publish_state()
 
@@ -129,9 +126,6 @@ class VerificationMonitor:
             return
         rt.audit.write("human_verification", state="cleared", reason=why)
         rt.verification = None
-        if self._auto_takeover and rt.takeover:
-            rt.set_takeover(False)
-        self._auto_takeover = False
         rt.bus.publish({"t": "verification", "state": "cleared", "reason": why})
         rt.publish_state()
 
@@ -140,7 +134,6 @@ class VerificationMonitor:
         v = self.rt.verification
         if v:
             self._dismissed = (v["kind"], v["url"])
-            self._auto_takeover = False
             self._cleared("skipped")
 
     def force_clear(self) -> None:

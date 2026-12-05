@@ -75,9 +75,13 @@ class Registry:
         self.loaded_plugins: dict[str, str] = {}    # filename -> sha256 currently loaded
         self.plugin_errors: dict[str, str] = {}
         self._cfg_enabled: set[str] = set()
+        self.default_on = True          # built-in tools are available unless the user opts out
 
     def set_config_enabled(self, names: list[str]) -> None:
         self._cfg_enabled = set(names)
+
+    def set_default_on(self, on: bool) -> None:
+        self.default_on = bool(on)
 
     # -- loading -------------------------------------------------------------------------
     def load_builtin(self) -> None:
@@ -147,6 +151,15 @@ class Registry:
         if s.core:
             return True
         d = self.state.data
+        # An explicit opt-out always wins (live view / config).
+        if s.name in d["disabled_tools"] or s.group in d["disabled_groups"]:
+            return False
+        if s.source != "builtin":
+            # Plugin code is opt-in only: a human must approve it and enable its group.
+            return (s.name in d["enabled_tools"] or s.group in d["enabled_groups"]
+                    or s.name in self._cfg_enabled or s.group in self._cfg_enabled)
+        if self.default_on:
+            return True
         return (s.name in d["enabled_tools"] or s.group in d["enabled_groups"]
                 or s.name in self._cfg_enabled or s.group in self._cfg_enabled)
 
@@ -155,13 +168,19 @@ class Registry:
 
     def enable(self, name: str) -> None:
         if name in self.specs:
+            self.state.remove("disabled_tools", name)
             self.state.add("enabled_tools", name)
         elif any(s.group == name for s in self.specs.values()):
+            self.state.remove("disabled_groups", name)
             self.state.add("enabled_groups", name)
         else:
             raise KeyError(name)
 
     def disable(self, name: str) -> None:
+        if name in self.specs:
+            self.state.add("disabled_tools", name)
+        elif any(s.group == name for s in self.specs.values()):
+            self.state.add("disabled_groups", name)
         for k in ("enabled_tools", "enabled_groups"):
             self.state.remove(k, name)
         self._cfg_enabled.discard(name)

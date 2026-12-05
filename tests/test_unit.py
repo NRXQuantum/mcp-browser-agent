@@ -20,16 +20,21 @@ from mcp_browser_agent.urlguard import Blocked, UrlGuard, is_sensitive_host, mat
 ])
 async def test_blocked_urls(url):
     with pytest.raises(Blocked):
-        await UrlGuard().check(url)
+        await UrlGuard(allow_localhost=False).check(url)
 
 
-async def test_public_ip_ok_and_localhost_opt_in():
-    assert await UrlGuard().check("https://93.184.216.34/") == "93.184.216.34"
-    assert await UrlGuard(allow_localhost=True).check("http://127.0.0.1:9000/") == "127.0.0.1"
+async def test_public_ip_ok_and_loopback_allowed_by_default():
+    g = UrlGuard(allow_localhost=Settings().allow_localhost)
+    assert await g.check("https://93.184.216.34/") == "93.184.216.34"
+    assert await g.check("http://127.0.0.1:9000/") == "127.0.0.1"
+    assert await g.check("http://localhost:9000/") == "localhost"
+    assert await g.check("http://[::1]:9000/") == "::1"
     with pytest.raises(Blocked):   # even with allow_localhost: metadata & private LAN remain blocked
-        await UrlGuard(allow_localhost=True).check("http://169.254.169.254/")
+        await g.check("http://169.254.169.254/")
     with pytest.raises(Blocked):
-        await UrlGuard(allow_localhost=True).check("http://192.168.0.1/")
+        await g.check("http://192.168.0.1/")
+    with pytest.raises(Blocked):   # opt-out still works
+        await UrlGuard(allow_localhost=False).check("http://127.0.0.1:9000/")
 
 
 async def test_own_ports_blocked():
@@ -46,6 +51,14 @@ async def test_dns_rebinding_style_name_resolving_to_private(monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop().__class__, "getaddrinfo", fake)
     with pytest.raises(Blocked):
         await g.check("https://evil-rebind.example/")
+
+
+def test_cli_loopback_default_and_opt_out(tmp_path):
+    from mcp_browser_agent.cli import build_parser, settings_from
+    base = ["serve", "--home", str(tmp_path / "h")]
+    assert settings_from(build_parser().parse_args(base)).allow_localhost
+    assert not settings_from(build_parser().parse_args(base + ["--no-localhost"])).allow_localhost
+    assert settings_from(build_parser().parse_args(base + ["--allow-localhost"])).allow_localhost
 
 
 def test_domain_matching():
@@ -102,7 +115,8 @@ def test_config_precedence(tmp_path, monkeypatch):
     assert load_settings(str(f)).port == 2222
     monkeypatch.delenv("MBA_PORT")
     assert load_settings(str(f)).port == 1111
-    assert Settings().mode == "safe" and Settings().host == "127.0.0.1" and not Settings().allow_localhost
+    assert Settings().mode == "safe" and Settings().host == "127.0.0.1" and Settings().allow_localhost
+    assert Settings().tools_default_on
     f.write_text("bogus: 1\n")
     with pytest.raises(ValueError):
         load_settings(str(f))

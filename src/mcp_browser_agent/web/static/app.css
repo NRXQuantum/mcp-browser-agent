@@ -57,8 +57,8 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;accent-color:var(--acc)
 #app{display:flex;flex-direction:column;height:100vh;height:100dvh}
 #banner{background:var(--bad);color:#fff;padding:7px 14px;font-weight:700;text-align:center;font-size:13px}
 #banner.info{background:var(--acc2)}
-#vbanner{display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;background:var(--warn);color:#201500;padding:8px 14px;font-weight:700;animation:glow 1.6s ease-in-out infinite}
-#vbanner button{min-height:32px}
+#vbanner{position:fixed;right:14px;top:calc(58px + var(--safe-t));z-index:40;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--panel2);color:var(--fg);border:1px solid var(--line2);border-radius:99px;padding:6px 10px;font-weight:600;font-size:12.5px;box-shadow:var(--shadow);max-width:min(540px,92vw)}
+#vbanner button{min-height:26px;padding:3px 9px;font-size:12px}
 #topbar{display:flex;gap:10px;align-items:center;padding:calc(8px + var(--safe-t)) 14px 8px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:nowrap}
 .spacer{flex:1}
 .actions{display:flex;gap:8px;align-items:center}
@@ -75,11 +75,11 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;accent-color:var(--acc)
 #tabs span.active{background:var(--acc);border-color:var(--acc);color:#fff}
 #stageBox{flex:1;min-height:0;display:flex;align-items:flex-start;justify-content:center;overflow:auto}
 #stage{position:relative;background:#000;border:2px solid var(--line);border-radius:var(--radius);overflow:hidden;max-width:100%;outline:none;line-height:0;
-  box-shadow:var(--shadow);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  box-shadow:var(--shadow);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
 #stage:focus-visible{box-shadow:var(--ring)}
-#stage.takeover{border-color:var(--warn);cursor:crosshair;touch-action:none}
+#stage.takeover{border-color:var(--warn);cursor:crosshair}
 #stage.killed{border-color:var(--bad);filter:grayscale(.85)}
-#stage.verify{border-color:var(--warn);animation:glow 1.6s ease-in-out infinite}
+#stage.verify{border-color:var(--warn)}
 #screen{max-width:100%;max-height:calc(100vh - 230px);max-height:calc(100dvh - 230px);display:block;min-width:200px;min-height:120px;user-select:none;-webkit-user-drag:none;pointer-events:none}
 #cursor{position:absolute;width:18px;height:18px;margin:-3px 0 0 -3px;pointer-events:none;border-radius:50% 50% 50% 0;background:var(--acc);border:2px solid #fff;transform:rotate(-45deg);transition:left .15s linear,top .15s linear;box-shadow:0 0 8px #000}
 .ripple{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;border:3px solid var(--warn);pointer-events:none;animation:rip .6s ease-out forwards}

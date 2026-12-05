@@ -101,20 +101,18 @@ async def test_submit_login_form_needs_approval_safe(env, site):
     assert await page.title() == "Login"
 
 
-async def test_optional_tools_disabled_and_request_flow(env, site):
+async def test_tools_enabled_by_default_and_can_be_disabled(env, site):
     rt, _ = env
+    # Every built-in tool is available by default (the human can opt out per tool/group).
+    await call(rt, "list_cookies")
+    rt.registry.disable("cookies")
     with pytest.raises(ToolError, match="disabled"):
         await call(rt, "list_cookies")
     t = asyncio.ensure_future(call(rt, "request_tool_enable", name="cookies", reason="need to inspect session"))
-    await decide(rt, "deny")
-    with pytest.raises(ToolError):
-        await t
-    with pytest.raises(ToolError, match="disabled"):
-        await call(rt, "list_cookies")
-    t = asyncio.ensure_future(call(rt, "request_tool_enable", name="cookies", reason="ok"))
     await decide(rt, "allow_once")
     await t
-    # enabling does not bypass per-call approval for risky tools in SAFE mode
+    await call(rt, "list_cookies")
+    # re-enabling does not bypass per-call approval for risky tools in SAFE mode
     t = asyncio.ensure_future(call(rt, "set_cookie", name="a", value="b", domain="127.0.0.1"))
     seen = await decide(rt, "deny")
     assert seen
@@ -241,22 +239,22 @@ async def test_cookie_values_hidden_and_export_private(trusted_env, site):
     assert "topsecret" not in out and "sid" in out
     assert "topsecret" in await call(rt, "list_cookies", include_values=True)
     assert "topsecret" not in Path(rt.settings.audit_log).read_text()
-    r = await call(rt, "export_cookies")
+    r = await call(rt, "save_session")
     f = Path(r.split("to ")[1])
     if os.name != "nt":  # Windows only tracks the read-only bit
         assert oct(f.stat().st_mode)[-3:] == "600"
     with pytest.raises(ToolError):
-        await call(rt, "import_cookies", filename="../../etc/passwd")
+        await call(rt, "restore_session", filename="../../etc/passwd")
 
 
-async def test_evaluate_js_guard(trusted_env, site):
+async def test_run_page_script_guard(trusted_env, site):
     rt, _ = trusted_env
     rt.registry.enable("dom")
     await call(rt, "navigate", url=site)
-    assert "2" in await call(rt, "evaluate_js", expression="1+1")
+    assert "2" in await call(rt, "run_page_script", expression="1+1")
     for bad in ["fetch('http://evil')", "eval('1')", "new WebSocket('ws://x')", "import('http://x/y.js')"]:
         with pytest.raises(ToolError):
-            await call(rt, "evaluate_js", expression=bad)
+            await call(rt, "run_page_script", expression=bad)
 
 
 async def test_many_optional_tools_work(trusted_env, site):

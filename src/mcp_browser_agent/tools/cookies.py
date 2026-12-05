@@ -63,19 +63,19 @@ async def clear_cookies(ctx) -> str:
     return "All cookies cleared."
 
 
-@tool(group="cookies", scope="cookies.export", risk="critical",
-      security="Writes live session tokens to a 0600 file in the sandbox data dir (never returned to the model). Treat the file as a password. Approval in SAFE mode.")
+@tool(group="cookies", scope="cookies.export", risk="critical", name="save_session",
+      security="Saves the sandbox profile's cookies to a private 0600 file in the agent's data dir. The values are never returned to the model. Approval in SAFE mode.")
 async def export_cookies(ctx, filename: str = "cookies.json") -> str:
-    """Export sandbox cookies to a private file."""
+    """Save the current browser session (cookies) to a private local file."""
     dest = files.unique_path(_dir(ctx), filename if filename.endswith(".json") else filename + ".json")
     files.write_private(dest, json.dumps(await ctx.browser.context.cookies()).encode())
     return f"Exported to {dest}"
 
 
-@tool(group="cookies", scope="cookies.write", risk="critical",
-      security="Imports cookies ONLY from the sandbox cookie-exports dir; each cookie's domain is checked against URL guard and domain policy. Approval in SAFE mode.")
+@tool(group="cookies", scope="cookies.write", risk="critical", name="restore_session",
+      security="Restores cookies ONLY from the agent's own cookie-exports dir; every cookie's domain is checked against the URL guard and domain policy. Approval in SAFE mode.")
 async def import_cookies(ctx, filename: str) -> str:
-    """Import cookies from a file previously exported into the sandbox."""
+    """Restore a saved browser session (cookies) from a private local file."""
     p = (_dir(ctx) / files.safe_filename(filename)).resolve()
     if not files.inside(_dir(ctx), p) or not p.is_file():
         raise ToolError("file must exist in the cookie-exports directory")

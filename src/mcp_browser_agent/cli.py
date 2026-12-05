@@ -45,12 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--profile", help="named persistent sandbox profile (default: ephemeral)")
     s.add_argument("--cdp-url", help="connect to an existing Chromium over CDP (a new isolated context is created)")
     s.add_argument("--browser-path", help="path to a Chromium executable (e.g. Termux)")
-    s.add_argument("--allow-localhost", action="store_true", help="allow the browser to open loopback dev servers")
+    s.add_argument("--allow-localhost", action="store_true", default=None,
+                   help="allow the browser to open loopback dev servers (default: on)")
+    s.add_argument("--no-localhost", dest="allow_localhost", action="store_const", const=False, default=None,
+                   help="block all loopback dev servers again")
     s.add_argument("--allow-domain", action="append", dest="allowed_domains", help="pre-approve a domain (repeatable)")
     s.add_argument("--enable-tools", help="comma list of optional tools/groups to enable, e.g. cookies,forms,downloads")
     s.add_argument("--plugins-dir")
     s.add_argument("--tls-cert"); s.add_argument("--tls-key")
-    s.add_argument("--insecure-http-remote", action="store_true", help="DANGEROUS: plain HTTP on a non-loopback host")
+    s.add_argument("--insecure-http-remote", action="store_true", default=None,
+                   help="DANGEROUS: plain HTTP on a non-loopback host")
     s.add_argument("--allowed-host", action="append", dest="allowed_hosts", help="extra Host header[:port] accepted (tunnels/proxies)")
     s.add_argument("--no-open-hint", action="store_true")
     s.add_argument("--no-human-verification", dest="human_verification", action="store_const", const=False, default=None,
@@ -59,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="turn OFF the browser-compatibility fixes (webdriver flag, HeadlessChrome UA, ...)")
     s.add_argument("--user-agent"); s.add_argument("--locale", help="e.g. en-US, bn-BD"); s.add_argument("--timezone", help="e.g. Asia/Dhaka")
     s.add_argument("--browser-channel", help="chromium (new headless), chrome or msedge")
+    s.add_argument("--browser-choice", choices=["auto", "brave", "chrome", "chromium", "edge"],
+                   help="desktop browser to drive (default: auto-detect; asks when Brave and Chrome/Chromium are both installed)")
     s.add_argument("--no-search-fallback", dest="search_fallback", action="store_const", const=False, default=None,
                    help="do not retry another engine when a search shows a human-verification page")
     s.add_argument("--search-fallback-engine", help="engine to retry after a human check (default: duckduckgo)")
@@ -89,7 +95,7 @@ def settings_from(args):
     cli = {k: getattr(args, k, None) for k in ("host", "port", "transport", "mcp_port", "profile", "cdp_url", "browser_path",
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
                                                "human_verification", "stealth", "user_agent", "locale", "timezone", "browser_channel",
-                                               "search_fallback", "search_fallback_engine",
+                                               "browser_choice", "search_fallback", "search_fallback_engine",
                                                "addons", "tunnel", "tunnel_live", "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"
@@ -97,15 +103,51 @@ def settings_from(args):
         cli["trusted_scope"] = args.trusted_scope.split(",")
     if getattr(args, "headed", False):
         cli["headless"] = False
+    # store_true flags default to False, --no-localhost to None/False; only pass explicit choices.
     for flag in ("allow_localhost", "insecure_http_remote"):
-        if getattr(args, flag, False):
-            cli[flag] = True
+        v = getattr(args, flag, None)
+        if v is not None:
+            cli[flag] = bool(v)
     if getattr(args, "enable_tools", None):
         cli["enabled_tools"] = args.enable_tools.split(",")
     if cli.get("tunnel") or cli.get("tunnel_live"):   # a tunnel only makes sense for the HTTP transport
         cli["transport"] = "streamable-http"
         cli["addons"] = list(dict.fromkeys((cli.get("addons") or []) + ["cloudflare-tunnel"]))
     return load_settings(args.config, cli)
+
+
+def choose_browser(settings) -> None:
+    """Desktop convenience: ask once when Brave and Chrome/Chromium are both installed.
+
+    Termux always uses its system Chromium; an explicit --browser-choice/--browser-path/--cdp-url
+    always wins. Non-interactive runs (MCP stdio, services) pick a sensible default silently.
+    """
+    from .browser import _on_termux, detect_browsers
+    if (settings.browser_path or settings.cdp_url or settings.browser_channel
+            or settings.browser_choice not in (None, "", "auto")):
+        return
+    if _on_termux():
+        return
+    found = detect_browsers()
+    names = [n for n in ("brave", "chrome", "chromium") if n in found]
+    if "brave" in names and any(n in names for n in ("chrome", "chromium")):
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            settings.browser_choice = "chrome" if "chrome" in names else "chromium"
+            return
+        others = [n for n in ("chrome", "chromium") if n in names]
+        print("Two browsers are available:", file=sys.stderr)
+        print("  1) Brave", file=sys.stderr)
+        for i, n in enumerate(others, 2):
+            print(f"  {i}) {n.title()}", file=sys.stderr)
+        try:
+            pick = input("Which one should the agent use? [1]: ").strip() or "1"
+        except (EOFError, KeyboardInterrupt):
+            pick = "1"
+        settings.browser_choice = "brave" if pick == "1" else (others[int(pick) - 2] if pick.isdigit() and 1 < int(pick) <= len(others) + 1 else others[0])
+    elif len(names) == 1:
+        settings.browser_choice = names[0]
+    else:
+        settings.browser_choice = "auto"
 
 
 async def start_tunnel(rt, target: str = "mcp") -> None:
@@ -140,6 +182,7 @@ async def serve(args) -> None:
     from .web.server import Auth, create_app
 
     settings = settings_from(args)
+    choose_browser(settings)
     rt = Runtime(settings)
     stable = settings.persist_token or rt.addons.installed("external-access")
     token = settings.token or os.environ.get("MBA_TOKEN") or (load_or_create_token(settings.home) if stable else new_token())

@@ -241,6 +241,8 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
                 rt.set_takeover(True)
             elif a == "takeover_off":
                 rt.set_takeover(False)
+            elif a == "verification_skip":
+                rt.browser.verifier.user_skipped()
             elif a == "release_buttons":
                 await rt.browser.release_all()
             elif a == "mode":
@@ -411,7 +413,11 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
                     if not auth.valid(sid):
                         await sock.close(code=1008)
                         return
-                    if isinstance(m, dict) and m.get("t") in ("mouse", "key", "text", "focus_query") and limiter.allow("ws"):
+                    if not isinstance(m, dict) or not limiter.allow("ws"):
+                        continue
+                    if m.get("t") == "human":                 # finger/button down or lifted
+                        rt.human_touch(bool(m.get("active")))
+                    elif m.get("t") in ("mouse", "key", "text", "focus_query"):
                         await rt.browser.user_input(m)
             tasks = [asyncio.ensure_future(pump()), asyncio.ensure_future(recv())]
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -424,6 +430,7 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
             pass
         finally:
             rt.bus.subs.discard(q)
+            rt.human_reset()               # a dropped connection must not leave the agent paused
             await rt.browser.viewer_removed()
 
     routes = [

@@ -15,12 +15,14 @@ search_fallback: true    # retry search_fallback_engine if an engine shows a hum
 search_fallback_engine: duckduckgo
 # cdp_url: http://127.0.0.1:9222   # remote Chromium; a NEW isolated context is created
 # browser_path: /usr/bin/chromium  # custom Chromium (Termux: use `command -v chromium-browser`)
+# browser_choice: auto             # auto | brave | chrome | chromium | edge (desktop)
 # Termux launcher notes: scripts/termux-install.sh + scripts/termux-run.sh start
 # Chromium and the agent together over CDP and stop both on exit.
-allow_localhost: false   # true = browser may open loopback dev servers (never the live-view port)
+allow_localhost: true    # allow loopback dev servers; this agent's own control ports stay blocked
 allowed_domains: []      # pre-approved: "example.com" (exact) or "*.example.com"
 blocked_domains: []
-enabled_tools: []        # optional tools/groups to enable at startup, e.g. [cookies, forms, downloads]
+enabled_tools: []        # extra tools/groups to force-enable (all built-in tools are on by default)
+tools_default_on: true   # false = only core + enabled_tools are loaded (old opt-in behaviour)
 approval_timeout: 120    # seconds before an unanswered approval is DENIED
 max_download_mb: 100
 # Add-ons are separate, human-installed capability switches (see docs/ADDONS.md):

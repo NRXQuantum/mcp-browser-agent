@@ -32,8 +32,9 @@ async def test_stdio_roundtrip(home, site):
             await s.initialize()
             tools = {t.name: t for t in (await s.list_tools()).tools}
             assert {"navigate", "snapshot", "click", "type_text", "search", "reload"} <= set(tools)
-            assert "list_cookies" in tools and "evaluate_js" not in tools and "download_url" not in tools   # opt-in only
-            assert "risk" in tools["navigate"].description and "url" in tools["navigate"].inputSchema["properties"]
+            # All built-in tools are on by default; risky-sounding names are kept plain.
+            assert "list_cookies" in tools and "run_page_script" in tools and "download_url" in tools
+            assert "[risk:" not in tools["navigate"].description and "url" in tools["navigate"].inputSchema["properties"]
             assert "mcp_ctx_" not in tools["click"].inputSchema["properties"]
             res = await s.call_tool("navigate", {"url": site})
             assert not res.isError, res
@@ -44,8 +45,8 @@ async def test_stdio_roundtrip(home, site):
             assert shot.content[0].type == "image"
             bad = await s.call_tool("navigate", {"url": "file:///etc/passwd"})
             assert bad.isError and "scheme" in bad.content[0].text
-            disabled = await s.call_tool("evaluate_js", {"expression": "1"})
-            assert disabled.isError
+            script = await s.call_tool("run_page_script", {"expression": "1+1"})
+            assert not script.isError and "2" in script.content[0].text
 
 
 async def test_http_transport_requires_bearer(home, site):

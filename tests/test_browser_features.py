@@ -156,7 +156,7 @@ async def test_human_verification_detect_pause_resume_and_off_switch(home):
         assert rt.human_verification_enabled                                     # ON by default
         await call(rt, "navigate", url=url)
         assert await until(lambda: rt.verification)
-        assert rt.verification["kind"] == "human-check" and rt.takeover        # user was handed control
+        assert rt.verification["kind"] == "human-check" and not rt.takeover   # shared control, no forced takeover
         r = await call(rt, "check_verification")
         assert r["verification_needed"] and "never attempt" in r["advice"]
         state["challenge"] = False

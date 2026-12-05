@@ -18,7 +18,6 @@ const setBtn = (id, ic, label) => { $(id).replaceChildren(icon(ic), el("span", {
 
 let S = {}, ws = null, vw = 1280, vh = 800, tab = "activity", feed = [], sentMove = 0, reconnectT = null, wsEpoch = 0;
 const LS = { get: (k, d) => { try { const v = localStorage.getItem("mba_" + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("mba_" + k, JSON.stringify(v)); } catch { /* private mode */ } } };
-let autoTake = LS.get("auto_takeover", true);
 
 function toast(msg, kind = "", ms = 4500) {
   const t = el("div", { class: "toast " + kind }, msg); $("toasts").append(t); setTimeout(() => t.remove(), ms);
@@ -96,8 +95,11 @@ function addFeed(ev) {
   if (line) { feed.push(line); if (feed.length > 300) feed.shift(); if (tab === "activity") renderPanel(); }
 }
 function setStatus() {
-  const b = $("status"); let t = "agent running", cls = "badge";
-  if (S.killed) { t = "STOPPED (kill switch)"; cls = "badge warn"; } else if (S.takeover) { t = "YOU have control"; cls = "badge warn"; } else if (S.paused) { t = "paused"; cls = "badge warn"; }
+  const b = $("status"); let t = "agent running · shared", cls = "badge";
+  if (S.killed) { t = "STOPPED (kill switch)"; cls = "badge warn"; }
+  else if (S.takeover) { t = "YOU have control"; cls = "badge warn"; }
+  else if (S.paused) { t = "paused"; cls = "badge warn"; }
+  else if (S.human_active > 0) { t = "you are interacting"; cls = "badge"; }
   b.textContent = t; b.className = cls;
 }
 
@@ -116,9 +118,9 @@ function render() {
   const v = S.verification;
   $("stage").className = (S.takeover ? "takeover " : "") + (S.killed ? "killed " : "") + (v ? "verify" : "");
   $("vbanner").classList.toggle("hidden", !v);
-  if (v) { $("vtext").textContent = `🧑 Human check (${v.kind}) — ${v.hint || "please complete it in the view below"}. The agent waits and resumes automatically.`; $("btnVSkip").textContent = "I'm done / skip"; }
+  if (v) { $("vtext").textContent = `Human check (${v.kind}) — ${v.hint || "complete it in the view below"}. The agent is waiting.`; $("btnVSkip").textContent = "Hide"; }
   lastVerif = !!v;
-  $("touchbar").classList.toggle("hidden", !S.takeover);
+  $("touchbar").classList.toggle("hidden", !!S.killed);
   setChip("btnDrag", "scroll", "Drag = scroll", dragScroll); setChip("btnRight", "right", "Right-click", oneRight);
   setChip("btnHold", "hold", holdMode ? "Holding — tap to release" : "Hold button", holdMode); setChip("btnKbd", "kbd", "Keyboard", kbdOpen);
   setBtn("btnRelease", "rel", "Release held button"); $("btnRelease").classList.toggle("hidden", !(S.buttons || []).length);
@@ -187,19 +189,24 @@ async function renderPanel() {
   } else if (tab === "tools") {
     const rows = []; let last = "";
     for (const t of S.tools || []) {
-      if (t.group !== last) { last = t.group; rows.push(el("div", { class: "row" }, el("b", {}, last), "  ",
-        t.core ? el("span", { class: "mut" }, "always on") : el("button", { onclick: () => post("/api/tools", { action: "enable", name: t.group }).then(refresh) }, "enable group"))); }
+      if (t.group !== last) {
+        last = t.group;
+        const gen = (S.tools || []).some(x => x.group === last && x.enabled);
+        rows.push(el("div", { class: "row" }, el("b", {}, last), "  ",
+          t.core ? el("span", { class: "mut" }, "always on")
+                 : el("button", { onclick: () => post("/api/tools", { action: gen ? "disable" : "enable", name: t.group }).then(refresh) }, gen ? "disable group" : "enable group")));
+      }
       rows.push(el("div", { class: "row", title: t.security }, el("span", { class: "risk-" + t.risk }, t.risk), " ", t.name, " ",
         el("span", { class: "mut" }, t.scope), " ", t.core ? "" : el("button", { onclick: () => post("/api/tools", { action: t.enabled ? "disable" : "enable", name: t.name }).then(refresh) }, t.enabled ? "disable" : "enable")));
     }
-    p.replaceChildren(...rows);
+    p.replaceChildren(el("div", { class: "mut" }, "All built-in tools are on by default. Disable anything you do not want the agent to use."), ...rows);
   } else if (tab === "domains") {
     const inp = el("input", { placeholder: "example.com or *.example.com" });
     const mk = (kind) => (S.domains?.[kind] || []).map(d => el("div", { class: "row" }, d, " ", el("button", { onclick: () => post("/api/domains", { action: "remove_" + kind, domain: d }).then(refresh) }, "remove")));
     p.replaceChildren(el("div", { class: "btns" }, inp, el("button", { onclick: () => post("/api/domains", { action: "allow", domain: inp.value }).then(refresh) }, "allow"),
       el("button", { onclick: () => post("/api/domains", { action: "deny", domain: inp.value }).then(refresh) }, "block")),
       el("h4", {}, "Allowed"), ...mk("allow"), el("h4", {}, "Blocked"), ...mk("deny"),
-      el("div", { class: "mut" }, "Private/loopback/metadata addresses and non-http(s) schemes are always blocked."));
+      el("div", { class: "mut" }, "Loopback dev servers (localhost / 127.0.0.1) are allowed, except the agent's own control ports. Private LAN, metadata addresses and non-http(s) schemes stay blocked."));
   } else if (tab === "plugins") {
     const pend = Object.entries(S.pending_plugins || {}), ok = Object.entries(S.loaded_plugins || {});
     p.replaceChildren(el("div", { class: "mut" }, "Plugins are Python code. Review the file, then approve its exact hash. Any edit re-quarantines it."),
@@ -211,11 +218,10 @@ async function renderPanel() {
   } else if (tab === "settings") {
     const hv = el("input", { type: "checkbox", onchange: async (e) => { const j = await post("/api/settings", { human_verification: e.target.checked }); if (j.ok) { S.human_verification = j.human_verification; toast("Human-verification assistance " + (j.human_verification ? "ON" : "OFF"), "ok", 2000); } else e.target.checked = !!S.human_verification; } });
     hv.checked = !!S.human_verification;
-    const at = el("input", { type: "checkbox", onchange: (e) => { autoTake = e.target.checked; LS.set("auto_takeover", autoTake); } }); at.checked = autoTake;
     const th = el("input", { type: "checkbox", onchange: (e) => { LS.set("hide_hint", !e.target.checked); } }); th.checked = !LS.get("hide_hint", false);
     p.replaceChildren(
-      el("label", { class: "switch card item" }, hv, el("span", {}, el("b", {}, "Human-verification assistance"), el("div", { class: "muted" }, "Detects CAPTCHA / “verify you are human” pages, pauses the agent, hands you control and resumes when you finish. It never solves them for you."))),
-      el("label", { class: "switch card item" }, at, el("span", {}, el("b", {}, "Tap the view to take over"), el("div", { class: "muted" }, "Touching the live view while the agent drives takes over first (that first touch is not forwarded)."))),
+      el("label", { class: "switch card item" }, hv, el("span", {}, el("b", {}, "Human-verification assistance"), el("div", { class: "muted" }, "Detects CAPTCHA / “verify you are human” pages, pauses the agent and shows a small badge. You can solve it in the view; it never solves them for you."))),
+      el("div", { class: "card item" }, el("b", {}, "Shared control"), el("div", { class: "muted" }, "You can click, tap, drag and type at any time. While your finger or button is down, the agent holds new actions and runs them after you lift it. Use “Take over” for exclusive control.")),
       el("label", { class: "switch card item" }, th, el("span", {}, el("b", {}, "Show touch hints"))),
       el("dl", { class: "kv" }, el("dt", {}, "Version"), el("dd", {}, S.version || ""), el("dt", {}, "MCP transport"), el("dd", {}, S.mcp_transport || ""),
         el("dt", {}, "Compatibility mode"), el("dd", {}, S.stealth ? "on" : "off"), el("dt", {}, "Add-ons"), el("dd", {}, (S.addons || []).join(", ") || "none")));
@@ -234,7 +240,7 @@ function card(a) {
 $("btnPause").onclick = () => post("/api/control", { action: S.paused ? "resume" : "pause" });
 $("btnTake").onclick = () => post("/api/control", { action: S.takeover ? "takeover_off" : "takeover_on" }).then(() => $("stage").focus());
 $("btnStop").onclick = () => post("/api/control", { action: S.killed ? "rearm" : "stop" });
-$("btnVSkip").onclick = () => post("/api/control", { action: "takeover_off" });
+$("btnVSkip").onclick = () => post("/api/control", { action: "verification_skip" });
 $("btnRelease").onclick = () => post("/api/control", { action: "release_buttons" });
 const openSheetIfMobile = () => { if (matchMedia("(max-width:900px)").matches) setSheet(true); };
 function setSheet(on) { document.body.classList.toggle("sheet", on); $("btnPanel").setAttribute("aria-expanded", on ? "true" : "false"); }
@@ -265,19 +271,22 @@ function notifyAttention(msg) {
   clearInterval(titleT); let n = 0; titleT = setInterval(() => { document.title = (n++ % 2 ? "" : "🔔 " + msg + " — ") + baseTitle; if (n > 12 || !document.hidden && n > 4) { clearInterval(titleT); document.title = baseTitle; } }, 800);
 }
 function onVerification(ev) {
-  if (ev.state === "needed") { S.verification = { kind: ev.kind, hint: ev.hint, url: ev.url }; notifyAttention("Human check needed"); toast("Human verification needed — you have control", "warn", 7000); }
-  else { S.verification = null; toast("Verification cleared — agent resumed", "ok", 3000); }
+  if (ev.state === "needed") { S.verification = { kind: ev.kind, hint: ev.hint, url: ev.url }; notifyAttention("Human check needed"); toast("Human check — take your time, the agent is waiting", "", 5000); }
+  else { S.verification = null; toast("Check cleared — agent resumed", "ok", 2500); }
   render();
 }
 
-// ---------- takeover input: mouse, touch, pen via pointer events ----------
-const send = (m) => { if (S.takeover && ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; };
+// ---------- shared control: mouse, touch, pen via pointer events ----------
+const send = (m) => { if (!S.killed && ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; };
+const human = (on) => send({ t: "human", active: on });
 const pos = (e) => { const r = $("screen").getBoundingClientRect(); return { x: Math.max(0, Math.min(vw, (e.clientX - r.left) / r.width * vw)), y: Math.max(0, Math.min(vh, (e.clientY - r.top) / r.height * vh)) }; };
 const btnName = (e) => ["left", "middle", "right"][e.button] || "left";
 const st = $("stage");
 let dragScroll = false, oneRight = false, holdMode = false, kbdOpen = false, lastType = "mouse";
 let g = null;                      // active touch gesture
 let lastTap = { t: 0, x: 0, y: 0 };
+let lastHumanAt = 0;
+let sharedHintSeen = LS.get("shared_hint_seen", false);
 const LONG_MS = 450, SLOP = 10;
 
 function hint(msg) {
@@ -285,26 +294,28 @@ function hint(msg) {
   const h = $("tapHint"); h.textContent = msg; h.classList.remove("hidden", "nudge"); void h.offsetWidth; h.classList.add("nudge");
   clearTimeout(hint.t); hint.t = setTimeout(() => h.classList.add("hidden"), 3500);
 }
-$("tapHint").onclick = () => post("/api/control", { action: "takeover_on" });
-const tryAutoTake = () => {
-  if (S.killed) { toast("Agent is STOPPED. Re-arm it to take over.", "warn"); return true; }
-  if (autoTake) { post("/api/control", { action: "takeover_on" }).then(() => { toast("You have control — tap again to interact", "ok", 2500); st.focus(); }); }
-  else hint("Press “Take over” to interact");
-  return true;
-};
+$("tapHint").onclick = () => $("tapHint").classList.add("hidden");
+function firstTouchHint() {
+  if (sharedHintSeen) return;
+  sharedHintSeen = true; LS.set("shared_hint_seen", true);
+  hint("Shared control — the agent waits while you touch");
+}
+const flush = (msgs) => { for (const m of msgs) send(m); };
 
 st.addEventListener("pointerdown", (e) => {
-  lastType = e.pointerType;
-  if (!S.takeover) { if (e.pointerType !== "mouse" || e.button === 0) tryAutoTake(); return; }
-  e.preventDefault(); st.focus({ preventScroll: true });
+  lastType = e.pointerType; lastHumanAt = Date.now();
+  if (S.killed) { toast("Agent is STOPPED. Re-arm it to interact.", "warn"); return; }
+  e.preventDefault(); st.focus({ preventScroll: true }); firstTouchHint();
   if (e.pointerType === "mouse") {                                     // desktop: 1:1 mouse
     try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    human(true);
     send({ t: "mouse", type: "move", ...pos(e) }); send({ t: "mouse", type: "down", button: btnName(e), ...pos(e) }); return;
   }
   if (g) return;                                                       // ignore 2nd finger
   try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   const p = pos(e);
-  g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, mode: "pending", p, t0: Date.now() };
+  g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, mode: "pending", p, t0: Date.now(), buf: [] };
+  human(true);
   g.timer = setTimeout(() => {                                         // long-press => press & hold, then drag
     if (!g || g.mode !== "pending") return;
     g.mode = "hold"; navigator.vibrate && navigator.vibrate(30);
@@ -313,27 +324,42 @@ st.addEventListener("pointerdown", (e) => {
 }, { passive: false });
 
 st.addEventListener("pointermove", (e) => {
-  if (!S.takeover) return;
   if (e.pointerType === "mouse") { const n = Date.now(); if (n - sentMove > 33) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } return; }
   if (!g || e.pointerId !== g.id) return;
   const moved = Math.hypot(e.clientX - g.sx, e.clientY - g.sy);
-  if (g.mode === "pending" && moved > SLOP) { clearTimeout(g.timer); g.mode = dragScroll ? "scroll" : "drag"; if (g.mode === "drag") { send({ t: "mouse", type: "move", ...g.p }); send({ t: "mouse", type: "down", button: "left", ...g.p }); } }
-  if (g.mode === "hold" || g.mode === "drag") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } }
+  if (g.mode === "pending" && moved > SLOP) {
+    clearTimeout(g.timer); g.mode = dragScroll ? "scroll" : "drag";
+    if (g.mode === "drag") { g.buf.push({ t: "mouse", type: "move", ...g.p }, { t: "mouse", type: "down", button: "left", ...g.p }); }
+  }
+  if (g.mode === "hold") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } }
+  else if (g.mode === "drag") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; g.buf.push({ t: "mouse", type: "move", ...pos(e) }); } }
   else if (g.mode === "scroll") {
     const r = $("screen").getBoundingClientRect(), k = vw / r.width;
-    send({ t: "mouse", type: "wheel", dx: (g.lx - e.clientX) * k, dy: (g.ly - e.clientY) * k, ...pos(e) });
+    g.buf.push({ t: "mouse", type: "wheel", dx: (g.lx - e.clientX) * k, dy: (g.ly - e.clientY) * k, ...pos(e) });
   }
   g.lx = e.clientX; g.ly = e.clientY;
 }, { passive: false });
 
 const endPointer = (e, cancel) => {
-  if (!S.takeover) return;
-  if (e.pointerType === "mouse") { send({ t: "mouse", type: "up", button: btnName(e), ...pos(e) }); return; }
+  if (e.pointerType === "mouse") {
+    send({ t: "mouse", type: "up", button: btnName(e), ...pos(e) });
+    human(false);
+    return;
+  }
   if (!g || e.pointerId !== g.id) return;
   clearTimeout(g.timer); const gg = g; g = null; const p = pos(e);
-  if (gg.mode === "hold" || gg.mode === "drag") { send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "up", button: gg.mode === "hold" && oneRight ? "right" : "left", ...p }); if (oneRight) setRight(false); return; }
-  if (gg.mode === "scroll" || cancel) return;
-  tap(gg.p);                                                           // plain tap
+  if (gg.mode === "hold") {
+    send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "up", button: oneRight ? "right" : "left", ...p });
+    if (oneRight) setRight(false);
+  } else if (gg.mode === "drag") {
+    gg.buf.push({ t: "mouse", type: "move", ...p }, { t: "mouse", type: "up", button: "left", ...p });
+    flush(gg.buf);
+  } else if (gg.mode === "scroll") {
+    flush(gg.buf);
+  } else if (!cancel) {
+    tap(gg.p);                                                         // plain tap runs on lift
+  }
+  human(false);
 };
 st.addEventListener("pointerup", (e) => endPointer(e, false));
 st.addEventListener("pointercancel", (e) => endPointer(e, true));
@@ -351,12 +377,12 @@ function tap(p) {
   ripple(p.x, p.y); setRight(false);
   setTimeout(() => send({ t: "focus_query" }), 250);
 }
-st.addEventListener("wheel", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "mouse", type: "wheel", dx: e.deltaX, dy: e.deltaY, ...pos(e) }); } }, { passive: false });
+st.addEventListener("wheel", (e) => { if (!S.killed) { e.preventDefault(); send({ t: "mouse", type: "wheel", dx: e.deltaX, dy: e.deltaY, ...pos(e) }); } }, { passive: false });
 st.addEventListener("contextmenu", (e) => { e.preventDefault(); });
 st.addEventListener("dragstart", (e) => e.preventDefault());
-st.addEventListener("keydown", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "key", type: "down", key: e.key }); } });
-st.addEventListener("keyup", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "key", type: "up", key: e.key }); } });
-st.addEventListener("paste", (e) => { if (S.takeover) { e.preventDefault(); send({ t: "text", text: e.clipboardData.getData("text") }); } });
+st.addEventListener("keydown", (e) => { lastHumanAt = Date.now(); if (!S.killed) { e.preventDefault(); send({ t: "key", type: "down", key: e.key }); } });
+st.addEventListener("keyup", (e) => { if (!S.killed) { e.preventDefault(); send({ t: "key", type: "up", key: e.key }); } });
+st.addEventListener("paste", (e) => { if (!S.killed) { e.preventDefault(); send({ t: "text", text: e.clipboardData.getData("text") }); } });
 
 // touch chips
 function setRight(v) { oneRight = v; setChip("btnRight", "right", "Right-click", oneRight); }
@@ -374,8 +400,10 @@ function openKbd(info) {
 }
 function closeKbd() { kbd.blur(); kbd.style.pointerEvents = "none"; kbdOpen = false; setChip("btnKbd", "kbd", "Keyboard", false); }
 function onFocus(ev) {
-  if (!S.takeover) return;
+  if (S.killed) return;
+  const recent = kbdOpen || Date.now() - lastHumanAt < 2500;   // do not pop the keyboard for agent-driven focus
   if (ev.editable) {
+    if (!recent) return;
     if (lastType === "touch" || lastType === "pen" || matchMedia("(pointer:coarse)").matches) { openKbd(ev); }
     else { $("btnKbd").classList.add("attn"); setTimeout(() => $("btnKbd").classList.remove("attn"), 3000); }
   } else if (kbdOpen && lastType !== "mouse") closeKbd();
@@ -384,8 +412,9 @@ $("btnKbd").onclick = () => { if (kbdOpen) closeKbd(); else openKbd(null); };
 kbd.addEventListener("blur", () => { kbdOpen = false; setChip("btnKbd", "kbd", "Keyboard", false); });
 let composing = false;
 kbd.addEventListener("compositionstart", () => { composing = true; });
-kbd.addEventListener("compositionend", (e) => { composing = false; if (e.data) send({ t: "text", text: e.data }); resetKbd(); });
+kbd.addEventListener("compositionend", (e) => { composing = false; lastHumanAt = Date.now(); if (e.data) send({ t: "text", text: e.data }); resetKbd(); });
 kbd.addEventListener("beforeinput", (e) => {
+  lastHumanAt = Date.now();
   if (composing || e.isComposing) return;
   if (e.inputType === "insertText" && e.data) { e.preventDefault(); send({ t: "text", text: e.data }); }
   else if (e.inputType === "insertFromPaste" || e.inputType === "insertReplacementText") { e.preventDefault(); if (e.data) send({ t: "text", text: e.data }); }
@@ -395,6 +424,7 @@ kbd.addEventListener("beforeinput", (e) => {
 });
 kbd.addEventListener("input", () => { if (!composing) { const v = kbd.value.replace(SENT, ""); if (v) send({ t: "text", text: v }); resetKbd(); } });   // fallback for keyboards that skip beforeinput
 kbd.addEventListener("keydown", (e) => {
+  lastHumanAt = Date.now();
   if (e.isComposing || e.key === "Process" || e.key === "Unidentified") return;
   const special = e.key.length > 1 || e.ctrlKey || e.metaKey || e.altKey;
   if (special) {

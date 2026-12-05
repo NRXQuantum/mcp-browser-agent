@@ -44,6 +44,72 @@ def _android_chromium() -> str | None:
     return None
 
 
+_BROWSER_NAMES = {
+    "brave": ("brave-browser", "brave", "brave-browser-stable"),
+    "chrome": ("google-chrome", "google-chrome-stable", "chrome"),
+    "chromium": ("chromium", "chromium-browser"),
+    "edge": ("microsoft-edge", "microsoft-edge-stable", "msedge"),
+}
+
+# Common desktop install locations (the launcher/PATH may not include them).
+_BROWSER_PATHS = {
+    "brave": ("/usr/bin/brave-browser", "/opt/brave.com/brave/brave",
+              "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+              r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+    "chrome": ("/usr/bin/google-chrome", "/opt/google/chrome/chrome",
+               "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+               r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    "chromium": ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium",
+                 "/Applications/Chromium.app/Contents/MacOS/Chromium"),
+    "edge": ("/usr/bin/microsoft-edge", "/opt/microsoft/msedge/msedge",
+             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+}
+
+
+def detect_browsers() -> dict[str, str]:
+    """Installed Chromium-family browsers, by simple name. Termux reports its system Chromium."""
+    found: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, binaries in _BROWSER_NAMES.items():
+        for b in binaries:
+            path = shutil.which(b)
+            if path:
+                real = os.path.realpath(path)
+                if real not in seen:
+                    found[name] = path
+                    seen.add(real)
+                break
+    for name, paths in _BROWSER_PATHS.items():
+        if name in found:
+            continue
+        for p in paths:
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                real = os.path.realpath(p)
+                if real not in seen:
+                    found[name] = p
+                    seen.add(real)
+                break
+    android = _android_chromium()
+    if android and "chromium" not in found:
+        found["chromium"] = android
+    return found
+
+
+def pick_browser(choice: str | None, detected: dict[str, str]) -> str | None:
+    """Resolve an explicit choice or a sensible default. None means Playwright's bundled Chromium."""
+    if choice and choice not in ("auto", ""):
+        return detected.get(choice)
+    if _on_termux():
+        return detected.get("chromium")
+    # Desktop: use whichever real browser is installed (the CLI asks when both Brave and
+    # Chrome/Chromium are present and no explicit choice was made).
+    for name in ("chrome", "chromium", "brave", "edge"):
+        if name in detected:
+            return detected[name]
+    return None
+
+
 def _full_chromium_available(pw) -> bool:
     try:
         return Path(pw.chromium.executable_path).exists()
@@ -222,6 +288,8 @@ class BrowserManager:
         self.user_keys = 0
         self.user_clicks = 0
         self.buttons: set[str] = set()          # mouse buttons currently held down (agent or user)
+        self.human_buttons: set[str] = set()    # subset held by the human (keeps the agent waiting)
+        self.detected_browsers: dict[str, str] = {}
         self.verifier = VerificationMonitor(rt, self)
         self._closing = False
         rt.browser = self
@@ -229,10 +297,23 @@ class BrowserManager:
     # -- lifecycle -------------------------------------------------------------------------
     async def start(self) -> None:
         s = self.s
+        if _on_termux():
+            # Playwright's Node driver refuses to compute its browser cache path on Android.
+            # The system Chromium is used directly (or over CDP), so no bundled browser is needed.
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
         self.pw = await async_playwright().start()
+        self.detected_browsers = detect_browsers()
+        if self.detected_browsers:
+            self.rt.audit.write("browsers_detected", browsers=sorted(self.detected_browsers))
+        # Keep the launch as close to a normal desktop Chrome as possible. In particular:
+        #  * no --deny-permission-prompts / permissions=[] (that made Notification.permission "denied"),
+        #  * SwiftShader WebGL stays available (a missing WebGL context is an easy bot signal),
+        #  * a real window size and sRGB colour profile.
         args = ["--disable-extensions", "--disable-sync", "--no-first-run", "--disable-background-networking",
-                "--deny-permission-prompts", "--disable-features=Translate,PasswordLeakDetection,AutofillServerCommunication",
-                "--password-store=basic", "--disable-save-password-bubble", "--disable-component-update"]
+                "--disable-features=Translate,PasswordLeakDetection,AutofillServerCommunication",
+                "--password-store=basic", "--disable-save-password-bubble", "--disable-component-update",
+                "--enable-unsafe-swiftshader", "--force-color-profile=srgb", "--force-device-scale-factor=1",
+                f"--window-size={s.viewport_width},{s.viewport_height}"]
         if _on_termux():
             # Android/Termux: small /dev/shm and an unreliable sandbox namespace.
             args.append("--disable-dev-shm-usage")
@@ -249,19 +330,22 @@ class BrowserManager:
         if s.browser_path:
             launch["executable_path"] = s.browser_path
         elif not s.cdp_url:
-            system_chromium = _android_chromium()   # Playwright publishes no Android wheel
-            if system_chromium:
-                launch["executable_path"] = system_chromium
-                self.rt.audit.write("browser_path", msg=f"auto-detected Termux Chromium: {system_chromium}")
+            picked = pick_browser(s.browser_choice, self.detected_browsers)
+            if picked:
+                launch["executable_path"] = picked
+                self.rt.audit.write("browser_path", msg=f"using {s.browser_choice or 'auto-detected'} browser: {picked}")
             elif s.browser_channel:
                 launch["channel"] = s.browser_channel
             elif s.stealth and s.headless and _full_chromium_available(self.pw):
                 launch["channel"] = "chromium"      # "new headless": real Chrome code path (plugins, window.chrome, ...)
         if s.proxy:
             launch["proxy"] = {"server": s.proxy}
+        # Service workers are allowed: blocking them is both a strong automation signal and
+        # breaks many challenge/consent flows. Permissions are left at the browser default
+        # (headless Chromium still never grants camera/mic/geolocation without a prompt).
         ctx_opts: dict[str, Any] = dict(
             viewport={"width": s.viewport_width, "height": s.viewport_height}, accept_downloads=True,
-            permissions=[], service_workers="block", ignore_https_errors=False, java_script_enabled=True)
+            service_workers="allow", ignore_https_errors=False, java_script_enabled=True)
         if s.locale:
             ctx_opts["locale"] = s.locale
         if s.timezone:
@@ -352,17 +436,21 @@ class BrowserManager:
         if req.resource_type == "media":      # streamed media can't be buffered; documented residual gap (see docs/SECURITY_MODEL.md)
             await _safe(route.continue_())
             return
-        # Playwright does not re-route redirect hops, so we fetch WITHOUT following redirects, validate
-        # every Location ourselves, and let the browser follow it as a fresh (re-validated) request.
+        if not top:
+            # Subresources are passed through untouched. Re-fetching every request through
+            # route.fetch() adds latency and is itself an automation tell on some sites.
+            await _safe(route.continue_())
+            return
+        # Playwright does not re-route redirect hops, so top-level navigations are fetched
+        # WITHOUT following redirects: validate every Location ourselves, then let the browser
+        # follow it as a fresh (re-validated) request. This closes the multi-hop redirect gap
+        # into the agent's own control/live-view ports.
         try:
             resp = await route.fetch(max_redirects=0, timeout=30000)
             loc = resp.headers.get("location")
             if 300 <= resp.status < 400 and loc:
                 target = urljoin(req.url, loc)
-                if top:
-                    await self.rt.authorize_navigation(target, top_level=True)
-                else:
-                    await self.rt.guard.check(target, top_level=False)
+                await self.rt.authorize_navigation(target, top_level=True)
             await route.fulfill(response=resp)
         except (Blocked, Denied) as e:
             self.rt.audit.write("request_blocked", url=req.url, reason=f"redirect: {str(e)[:200]}", kind=req.resource_type)
@@ -599,6 +687,7 @@ class BrowserManager:
                 await _safe(page.mouse.up(button=b))
         finally:
             self.buttons.clear()
+            self.human_buttons.clear()
             self.rt.bus.publish({"t": "mouse_state", "buttons": [], "action": "release_all"})
             self.rt.publish_state()
 
@@ -675,8 +764,11 @@ class BrowserManager:
 
     # -- user takeover input (from the authenticated live view) ---------------------------------
     async def user_input(self, m: dict) -> None:
-        if not self.rt.takeover:
+        # Shared control: the human may click/type at any time (except after STOP). The agent
+        # pauses new tool calls while the touch is active (see Runtime._wait_for_human).
+        if self.rt.killed:
             return
+        self.rt.human_activity()
         page = await self.active_page()
         t = m.get("t")
         try:
@@ -692,10 +784,12 @@ class BrowserManager:
                     await page.mouse.move(x, y)
                     await page.mouse.down(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
                     self.buttons.add(btn)
+                    self.human_buttons.add(btn)
                     self.rt.publish_state()
                 elif typ == "up":
                     await page.mouse.up(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
                     self.buttons.discard(btn)
+                    self.human_buttons.discard(btn)
                     self.user_clicks += 1
                     self.rt.publish_state()
                     await asyncio.sleep(0.12)           # let the page move focus before we look at it

@@ -8,7 +8,7 @@ import uvicorn
 import websockets
 from playwright.async_api import async_playwright
 
-from conftest import call, decide, make_runtime
+from conftest import browser_launch_kwargs, call, decide, make_runtime
 from mcp_browser_agent.web.server import Auth, create_app
 
 TOKEN = "test-token-0123456789"
@@ -204,15 +204,19 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
             break
     await task
     assert {"frame", "cursor", "click"} <= kinds                      # live view saw frames, pointer and click
-    # input is IGNORED unless the human has taken over
+    # shared control: the human's mouse/keyboard work without an explicit takeover
     box = await page.locator("#go").bounding_box()
     cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     await page.evaluate("document.getElementById('out').textContent=''")
     for typ in ("move", "down", "up"):
         await ws.send(json.dumps({"t": "mouse", "type": typ, "x": cx, "y": cy}))
-    await asyncio.sleep(0.5)
-    assert await page.inner_text("#out") == ""
-    # take over: now the human's mouse/keyboard drive the browser, and the agent is held back
+    for _ in range(20):
+        if await page.inner_text("#out") == "clicked:":
+            break
+        await asyncio.sleep(0.1)
+    assert await page.inner_text("#out") == "clicked:"
+    await page.evaluate("document.getElementById('out').textContent=''")
+    # explicit takeover: the agent is held back while the human drives
     async with live.client() as c:
         c.cookies.set("mba_session", cookie.split("=")[1])
         assert (await c.post("/api/control", json={"action": "takeover_on"}, headers={"Origin": live.origin})).status_code == 200
@@ -239,6 +243,26 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
     await ws.close()
 
 
+async def test_human_touch_holds_new_agent_actions_until_release(live, site):
+    """Shared control queues the human gesture: the agent waits while a finger/button is down."""
+    rt, bm = live.rt, live.bm
+    rt.allowed_once.add("127.0.0.1")
+    await call(rt, "navigate", url=site)
+    async with live.client() as c:
+        await live.login(c)
+        cookie = "mba_session=" + c.cookies["mba_session"]
+    ws = await _ws(live, cookie)
+    await ws.recv()                                                     # hello
+    await ws.send(json.dumps({"t": "human", "active": True}))
+    await asyncio.sleep(0.2)
+    agent = asyncio.ensure_future(call(rt, "snapshot"))
+    await asyncio.sleep(0.5)
+    assert not agent.done()                                             # finger is still down
+    await ws.send(json.dumps({"t": "human", "active": False}))
+    assert "Hello Fixture" in await asyncio.wait_for(agent, 5)          # released -> agent continues
+    await ws.close()
+
+
 async def until(pg, js, timeout=10):
     # page.wait_for_function() evals a string, which our strict CSP (correctly) forbids; poll with evaluate instead
     end = asyncio.get_running_loop().time() + timeout
@@ -255,7 +279,7 @@ async def test_live_view_ui_in_real_browser(live, site, tmp_path):
     rt.allowed_once.add("127.0.0.1")
     rt.addons.install("full-control", who="test")
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(args=["--no-sandbox"])
+        b = await pw.chromium.launch(args=["--no-sandbox"], **browser_launch_kwargs())
         pg = await b.new_page(viewport={"width": 1500, "height": 900})
         await pg.goto(f"{live.base}/#token={TOKEN}")
         await pg.wait_for_selector("#app:not(.hidden)")
@@ -273,9 +297,14 @@ async def test_live_view_ui_in_real_browser(live, site, tmp_path):
         vp = bm.pages[bm.active].viewport_size
         target = await (await bm.active_page()).locator("#name").bounding_box()
         await pg.mouse.click(box["x"] + (target["x"] + 5) / vp["width"] * box["width"], box["y"] + (target["y"] + 5) / vp["height"] * box["height"])
+        remote = await bm.active_page()
+        for _ in range(30):                                                    # wait for the queued click to set focus
+            if await remote.evaluate("document.activeElement && document.activeElement.id") == "name":
+                break
+            await asyncio.sleep(0.1)
         await pg.keyboard.type("Zed")
         await asyncio.sleep(0.6)
-        assert await (await bm.active_page()).input_value("#name") == "Zed"     # real takeover through the UI
+        assert await remote.input_value("#name") == "Zed"                      # real takeover through the UI
         await pg.click("#btnStop")
         await until(pg, '() => ' + "document.getElementById('status').innerText.includes('STOPPED')")
         assert rt.killed

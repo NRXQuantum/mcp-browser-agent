@@ -56,12 +56,15 @@ class Runtime:
         self.approvals = ApprovalQueue(settings.approval_timeout, self.bus.publish, self.audit)
         self.registry = Registry(self.state, settings.plugins_dir)
         self.registry.set_config_enabled(settings.enabled_tools)
+        self.registry.set_default_on(settings.tools_default_on)
         self.guard = UrlGuard(settings.allow_localhost, {settings.port, settings.mcp_port})
         self.mode = settings.mode
         self.trusted_scope = list(settings.trusted_scope)
         self.killed = False
         self.paused = False
         self.takeover = False
+        self.human_active = 0          # >0 while the human is touching/typing in the shared view
+        self.human_last = 0.0          # last human input time (short grace period)
         self.verification: dict[str, Any] | None = None   # active human-verification challenge (see verification.py)
         self.inflight: set[asyncio.Future] = set()
         self.allowed_once: set[str] = set()
@@ -90,7 +93,9 @@ class Runtime:
     def snapshot(self) -> dict[str, Any]:
         b = self.browser
         return {"mode": self.mode, "trusted_scope": self.trusted_scope, "killed": self.killed,
-                "paused": self.paused, "takeover": self.takeover, "verification": self.verification,
+                "paused": self.paused, "takeover": self.takeover,
+                "human_active": self.human_active, "shared": not self.takeover,
+                "verification": self.verification,
                 "human_verification": self.human_verification_enabled,
                 "addons": [n for n in ("external-access", "full-control", "cloudflare-tunnel") if self.addons.installed(n)],
                 "buttons": sorted(b.buttons) if b is not None and hasattr(b, "buttons") else []}
@@ -116,6 +121,7 @@ class Runtime:
             f.cancel()
         self.approvals.deny_all()
         self._release_inputs()
+        self.human_active = 0
         self.audit.write("kill_switch", state="engaged")
         self.publish_state()
 
@@ -128,8 +134,8 @@ class Runtime:
         self.takeover = on
         if not on:
             self._release_inputs()
-            if self.verification and self.browser and getattr(self.browser, "verifier", None):
-                self.browser.verifier.user_skipped()
+            # Verification is independent of exclusive control now: releasing takeover must
+            # not silently dismiss a challenge that is still on screen.
         self.audit.write("takeover", state="started" if on else "ended")
         self.publish_state()
 
@@ -147,6 +153,30 @@ class Runtime:
         self.audit.write("pause", state=on)
         self.publish_state()
 
+    # -- shared control (human + agent) ------------------------------------------------------
+    def human_touch(self, down: bool) -> None:
+        """The human pressed/released a finger or mouse button in the live view.
+
+        The agent is not cut off: it simply pauses NEW tool calls while the touch is active and
+        resumes as soon as the finger/button is lifted. Input already in flight is never cancelled.
+        """
+        if down:
+            self.human_active += 1
+        else:
+            self.human_active = max(0, self.human_active - 1)
+        self.human_last = time.time()
+        self.publish_state()
+
+    def human_activity(self) -> None:
+        """Keyboard/wheel activity: hold new agent actions for a very short grace period."""
+        self.human_last = time.time()
+
+    def human_reset(self) -> None:
+        """A live-view connection dropped: never leave the agent paused forever."""
+        self.human_active = 0
+        self.human_last = 0.0
+        self.publish_state()
+
     # -- domain policy ---------------------------------------------------------------------
     async def authorize_navigation(self, url: str, top_level: bool = True) -> str:
         """Hard guards first (never overridable), then domain policy for the current mode."""
@@ -157,6 +187,8 @@ class Runtime:
         s = self.settings
         if match_domain(host, s.blocked_domains) or match_domain(host, d["deny_domains"]):
             raise Blocked(f"domain {host} is on the block list")
+        # Loopback dev servers are permitted by UrlGuard when allow_localhost is on; SAFE mode
+        # still asks once for a new domain, exactly like any other site.
         if self.mode == "trusted":
             if not match_domain(host, self.trusted_scope):
                 raise Blocked(f"domain {host} is outside the Full Control scope {self.trusted_scope}")
@@ -230,15 +262,23 @@ class Runtime:
 
     async def _wait_for_human(self) -> None:
         deadline = time.time() + 30
-        while (self.paused or self.takeover or self.verification) and not self.killed:
+        while not self.killed:
+            busy = self.paused or self.takeover or bool(self.verification)
+            # Shared control: while a finger/button is down, or for a short grace period after
+            # the last keystroke/wheel, let the human finish. The agent is never cancelled.
+            touching = (self.human_active > 0 or (time.time() - self.human_last < 0.45)
+                        or bool(getattr(self.browser, "human_buttons", None)))
+            if not busy and not touching:
+                return
             if time.time() > deadline:
                 if self.verification:
                     raise ToolError("The user is completing a human-verification challenge "
                                     f"({self.verification['kind']}). Do NOT try to solve or bypass it; wait, then retry / poll check_verification.")
+                if touching and not busy:
+                    raise ToolError("The user is interacting with the browser. Wait, then retry.")
                 raise ToolError("The user has paused the agent or taken control. Wait, then poll get_status.")
-            await asyncio.sleep(0.25)
-        if self.killed:
-            raise ToolError("KILL SWITCH is engaged by the user.")
+            await asyncio.sleep(0.15)
+        raise ToolError("KILL SWITCH is engaged by the user.")
 
 
 class ToolContext:

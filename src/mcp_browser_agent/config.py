@@ -41,7 +41,7 @@ class Settings:
     trusted_scope: list[str] = field(default_factory=lambda: ["*"])  # domains in Full Control
     allowed_domains: list[str] = field(default_factory=list)
     blocked_domains: list[str] = field(default_factory=list)
-    allow_localhost: bool = False        # permit loopback targets (dev servers)
+    allow_localhost: bool = True         # permit loopback targets (dev servers); own control ports stay blocked
     approval_timeout: int = 120
     # --- browser -----------------------------------------------------------------------
     headless: bool = True
@@ -60,6 +60,7 @@ class Settings:
     locale: str | None = None            # e.g. "en-US", "bn-BD"; default = OS/browser default
     timezone: str | None = None          # IANA id, e.g. "Asia/Dhaka"; default = OS default
     browser_channel: str | None = None   # "chromium" (new headless), "chrome", "msedge" (installed browsers)
+    browser_choice: str | None = None    # auto | brave | chrome | chromium | edge (desktop); Termux always uses Chromium
     # --- human verification assistance (CAPTCHA / "are you human" pages) -----------------------
     human_verification: bool = True      # detect challenges, pause the agent, ask YOU to solve them in the live view
     # --- add-ons (separate, human-installed features; see docs/ADDONS.md) -----------------------
@@ -70,6 +71,7 @@ class Settings:
     persist_token: bool = False          # keep one stable live-view token across restarts (stored 0600 in <home>/token)
     # --- tools / plugins / downloads -----------------------------------------------------
     enabled_tools: list[str] = field(default_factory=list)  # tool names or group names
+    tools_default_on: bool = True        # every built-in tool is available; opt out per tool/group in the live view
     plugins_dir: str | None = None
     max_download_mb: int = 100
     allow_risky_downloads: bool = False  # still blocks executables unless true
@@ -129,7 +131,7 @@ class Settings:
 
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_verification",
-          "tunnel", "tunnel_live", "persist_token", "search_fallback"}
+          "tunnel", "tunnel_live", "persist_token", "search_fallback", "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "max_output_chars"}
 

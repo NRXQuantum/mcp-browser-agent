@@ -50,21 +50,29 @@ def test_broken_plugin_does_not_crash(home):
     assert "bad.py" in rt.registry.plugin_errors
 
 
-def test_noncore_tools_default_disabled(home):
+def test_noncore_tools_default_enabled(home):
     rt = mk(home)
     reg = rt.registry
-    off = [s for s in reg.specs.values() if not s.core]
-    assert len(off) > 50 and not any(reg.is_enabled(s) for s in off)
+    extra = [s for s in reg.specs.values() if not s.core]
+    assert len(extra) > 50 and all(reg.is_enabled(s) for s in extra)
+    # an explicit opt-out still wins
+    reg.disable(extra[0].name)
+    assert not reg.is_enabled(extra[0])
     assert all(s.security and s.scope and s.risk for s in reg.specs.values())   # 9b: every tool documented
     names = {s.name for s in reg.specs.values()}
     assert not names & {"shell", "run_command", "exec", "bash"}                  # no shell tool, ever
 
 
-def test_enable_by_group_and_config(home):
+def test_enable_by_group_and_config(home, tmp_path):
     rt = Runtime(Settings(home=home, enabled_tools=["cookies"]))
+    # default: everything is on
     assert rt.registry.is_enabled(rt.registry.specs["list_cookies"])
-    assert not rt.registry.is_enabled(rt.registry.specs["storage_get"])
-    rt.registry.enable("storage")
     assert rt.registry.is_enabled(rt.registry.specs["storage_get"])
     rt.registry.disable("storage")
     assert not rt.registry.is_enabled(rt.registry.specs["storage_get"])
+    rt.registry.enable("storage")
+    assert rt.registry.is_enabled(rt.registry.specs["storage_get"])
+    # opt-out default restores the old allow-list behaviour
+    off = Runtime(Settings(home=str(tmp_path / "off"), tools_default_on=False, enabled_tools=["cookies"]))
+    assert off.registry.is_enabled(off.registry.specs["list_cookies"])
+    assert not off.registry.is_enabled(off.registry.specs["storage_get"])
