@@ -253,7 +253,7 @@ async def hover(ctx, ref: str = "", selector: str = "") -> str:
     loc = await ctx.browser.locator(page, ref=ref or None, selector=selector or None)
     await loc.scroll_into_view_if_needed(timeout=5000)
     box = await loc.bounding_box()
-    await ctx.browser.move_mouse(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    await ctx.browser.move_mouse(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, box["width"])
     return "Hovered."
 
 

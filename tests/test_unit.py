@@ -4,6 +4,7 @@ import os
 import pytest
 
 from mcp_browser_agent import audit, sanitize
+from mcp_browser_agent.browser import human_mouse_path
 from mcp_browser_agent.config import Settings, load_settings
 from mcp_browser_agent.files import classify, safe_filename
 from mcp_browser_agent.plugins import tool
@@ -51,6 +52,23 @@ async def test_dns_rebinding_style_name_resolving_to_private(monkeypatch):
     monkeypatch.setattr(asyncio.get_running_loop().__class__, "getaddrinfo", fake)
     with pytest.raises(Blocked):
         await g.check("https://evil-rebind.example/")
+
+
+def test_human_mouse_path_is_curved_and_lands_exactly():
+    import math
+    import random
+    rng = random.Random(7)
+    start, end = (20.0, 30.0), (600.0, 450.0)
+    pts = human_mouse_path(start, end, target_width=80, bounds=(1280, 800), rng=rng)
+    assert len(pts) >= 10
+    assert pts[-1] == end
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    dist = math.hypot(dx, dy)
+    deviation = max(abs((x - start[0]) * dy - (y - start[1]) * dx) / dist for x, y in pts)
+    assert deviation > 3.0                          # not a perfectly straight line
+    assert all(1 <= x <= 1278 and 1 <= y <= 798 for x, y in pts)
+    # A different draw should not produce the identical trajectory.
+    assert pts != human_mouse_path(start, end, target_width=80, bounds=(1280, 800), rng=random.Random(8))
 
 
 def test_cli_loopback_default_and_opt_out(tmp_path):

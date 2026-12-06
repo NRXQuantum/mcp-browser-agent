@@ -7,6 +7,7 @@ mcp_port: 8766           # only for streamable-http (always bound to 127.0.0.1, 
 mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit opt-in)
 trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
 headless: true
+human_mouse: true        # curved, variable-speed agent pointer paths (Bézier + Fitts's law)
 # profile: work          # named persistent sandbox profile (default: ephemeral, deleted on exit)
 # locale: bn-BD          # browser locale (default: OS); Termux launcher uses the Android locale
 # timezone: Asia/Dhaka   # IANA timezone (default: OS); Termux launcher uses the Android timezone

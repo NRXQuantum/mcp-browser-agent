@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **111 passed**, 0 failed |
+| Full pytest suite | **114 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -36,6 +36,7 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 | Google search from this carrier IP | **Still `/sorry` "unusual traffic"** even with the patches; the IP/behaviour is the trigger, not a JS tell |
 | DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
 | `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
+| Agent pointer path (curved Bézier + Fitts's law, jitter, overshoot) | PASS (`test_human_mouse_path_is_curved_and_lands_exactly`); a straight, constant-speed line is itself a bot signal |
 
 Google's interstitial is a human-verification challenge, not a fingerprint bug: the project **does not solve or bypass
 it**. `search_fallback` (default on) retries the same query on DuckDuckGo when a search URL lands on a challenge, and the

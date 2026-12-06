@@ -61,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="turn OFF the CAPTCHA/human-check assistance (default: on)")
     s.add_argument("--no-stealth", dest="stealth", action="store_const", const=False, default=None,
                    help="turn OFF the browser-compatibility fixes (webdriver flag, HeadlessChrome UA, ...)")
+    s.add_argument("--no-human-mouse", dest="human_mouse", action="store_const", const=False, default=None,
+                   help="disable curved/variable-speed agent pointer paths (faster, but robotic)")
     s.add_argument("--user-agent"); s.add_argument("--locale", help="e.g. en-US, bn-BD"); s.add_argument("--timezone", help="e.g. Asia/Dhaka")
     s.add_argument("--browser-channel", help="chromium (new headless), chrome or msedge")
     s.add_argument("--browser-choice", choices=["auto", "brave", "chrome", "chromium", "edge"],
@@ -94,8 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
 def settings_from(args):
     cli = {k: getattr(args, k, None) for k in ("host", "port", "transport", "mcp_port", "profile", "cdp_url", "browser_path",
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
-                                               "human_verification", "stealth", "user_agent", "locale", "timezone", "browser_channel",
-                                               "browser_choice", "search_fallback", "search_fallback_engine",
+                                               "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
+                                               "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
                                                "addons", "tunnel", "tunnel_live", "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"

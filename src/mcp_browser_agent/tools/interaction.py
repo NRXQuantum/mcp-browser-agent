@@ -13,9 +13,9 @@ async def drag_and_drop(ctx, from_ref: str, to_ref: str) -> str:
     ba, bb = await a.bounding_box(), await b.bounding_box()
     if not ba or not bb:
         raise ToolError("element not visible")
-    await ctx.browser.move_mouse(page, ba["x"] + ba["width"] / 2, ba["y"] + ba["height"] / 2)
+    await ctx.browser.move_mouse(page, ba["x"] + ba["width"] / 2, ba["y"] + ba["height"] / 2, ba["width"])
     await page.mouse.down()
-    await ctx.browser.move_mouse(page, bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
+    await ctx.browser.move_mouse(page, bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2, bb["width"])
     await page.mouse.up()
     return "Dragged."
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import math
 import os
 import random
 import shutil
@@ -28,6 +29,96 @@ SEARCH_ENGINES = {
     "yandex": "https://yandex.com/search/?text={query}", "startpage": "https://www.startpage.com/do/search?q={query}",
     "ecosia": "https://www.ecosia.org/search?q={query}", "wikipedia": "https://en.wikipedia.org/w/index.php?search={query}",
 }
+
+
+# -- human-like pointer paths ---------------------------------------------------------------
+# The agent must not teleport the mouse in a perfectly straight line: sites can score mouse
+# trajectories (constant speed, no curvature, no correction). This is an independent Python
+# implementation of the ideas popularised by Xetera/ghost-cursor (MIT):
+#   * a cubic Bézier path with random control points on one side of the straight line,
+#   * Fitts's law to choose more steps for longer / smaller targets,
+#   * occasional overshoot + correction on long moves,
+#   * small jitter, variable step timing and micro-pauses.
+# https://github.com/Xetera/ghost-cursor  (MIT, © Xetera)
+# WindMouse (GPLv3) was deliberately not copied; this project is MIT.
+def _bezier_point(p0: tuple[float, float], p1: tuple[float, float],
+                  p2: tuple[float, float], p3: tuple[float, float], t: float) -> tuple[float, float]:
+    mt = 1.0 - t
+    a, b, c, d = mt * mt * mt, 3 * mt * mt * t, 3 * mt * t * t, t * t * t
+    return (p0[0] * a + p1[0] * b + p2[0] * c + p3[0] * d,
+            p0[1] * a + p1[1] * b + p2[1] * c + p3[1] * d)
+
+
+def _curve_points(start: tuple[float, float], end: tuple[float, float], steps: int,
+                  rng, curvature: float = 1.0) -> list[tuple[float, float]]:
+    sx, sy = start
+    ex, ey = end
+    dx, dy = ex - sx, ey - sy
+    dist = math.hypot(dx, dy)
+    if dist < 1.0:
+        return [end]
+    ux, uy = dx / dist, dy / dist
+    nx, ny = -uy, ux                                  # unit normal (curve side)
+    spread = min(180.0, max(2.0, dist * rng.uniform(0.06, 0.20) * curvature))
+    side = -1.0 if rng.random() < 0.5 else 1.0
+    # Both control points stay on ONE side; two-sided wobble looks robotic.
+    t1, t2 = rng.uniform(0.15, 0.40), rng.uniform(0.60, 0.85)
+    o1, o2 = spread * rng.uniform(0.35, 1.0), spread * rng.uniform(0.25, 0.85)
+    c1 = (sx + dx * t1 + nx * side * o1, sy + dy * t1 + ny * side * o1)
+    c2 = (sx + dx * t2 + nx * side * o2, sy + dy * t2 + ny * side * o2)
+    pts: list[tuple[float, float]] = []
+    steps = max(4, steps)
+    for i in range(1, steps + 1):
+        p = _bezier_point(start, c1, c2, end, i / steps)
+        if i < steps:                                 # never jitter the final landing point
+            p = (p[0] + rng.uniform(-0.8, 0.8), p[1] + rng.uniform(-0.8, 0.8))
+        pts.append(p)
+    pts[-1] = end
+    return pts
+
+
+def human_mouse_path(start: tuple[float, float], end: tuple[float, float], target_width: float = 100.0,
+                     bounds: tuple[float, float] | None = None,
+                     rng: random.Random | None = None) -> list[tuple[float, float]]:
+    """Return a plausible human-ish path from `start` to `end` as (x, y) points.
+
+    `target_width` is the clickable width (Fitts's law). `bounds` is the viewport (w, h) so
+    overshoot/jitter cannot leave the page. Pass a seeded `random.Random` for deterministic tests.
+    """
+    rng = rng or random
+    dist = math.hypot(end[0] - start[0], end[1] - start[1])
+    if dist < 1.5:
+        return [end]
+    width = max(4.0, min(float(target_width or 100.0), 1200.0))
+    difficulty = math.log2(max(1.0, dist) / width + 1.0)
+    steps = int(max(10, min(64, round(8 + difficulty * 10))))
+    curvature = min(1.0, max(0.30, width / 180.0))    # small targets get a tighter approach
+
+    def clamp(p: tuple[float, float]) -> tuple[float, float]:
+        if not bounds:
+            return p
+        return (min(max(1.0, p[0]), max(1.0, bounds[0] - 2.0)),
+                min(max(1.0, p[1]), max(1.0, bounds[1] - 2.0)))
+
+    pts: list[tuple[float, float]]
+    if dist > 480 and rng.random() < 0.55:
+        # Long moves often overshoot a little, then correct. Keep the correction short.
+        ux, uy = (end[0] - start[0]) / dist, (end[1] - start[1]) / dist
+        over_dist = min(90.0, max(16.0, dist * 0.12)) * rng.uniform(0.55, 1.0)
+        lateral = over_dist * rng.uniform(-0.35, 0.35)
+        over = clamp((end[0] + ux * over_dist - uy * lateral,
+                      end[1] + uy * over_dist + ux * lateral))
+        if math.hypot(over[0] - end[0], over[1] - end[1]) > 4.0:
+            first = max(8, int(steps * 0.72))
+            pts = (_curve_points(start, over, first, rng, curvature)
+                   + _curve_points(over, end, max(6, steps - first), rng, curvature))
+        else:
+            pts = _curve_points(start, end, steps, rng, curvature)
+    else:
+        pts = _curve_points(start, end, steps, rng, curvature)
+    return [clamp(p) for p in pts] or [clamp(end)]
+
+
 def _on_termux() -> bool:
     """True inside Termux (Python <3.13 reports sys.platform == 'linux')."""
     return sys.platform == "android" or "com.termux" in os.environ.get("PREFIX", "")
@@ -267,7 +358,7 @@ class BrowserManager:
         self.context: BrowserContext | None = None
         self.pages: list[Page] = []
         self.active = 0
-        self.cursor = (self.s.viewport_width // 2, self.s.viewport_height // 2)
+        self.cursor = (0.0, 0.0)                 # CDP's actual initial pointer position
         self.viewers = 0
         self.last_frame: dict | None = None
         self._cast_page: Page | None = None
@@ -374,6 +465,12 @@ class BrowserManager:
             self._on_page(p)
         if not self.pages:
             await self.context.new_page()
+        # Chromium starts with the pointer at (0,0). Move it to an arbitrary "home" position
+        # with the same curved path we use later, before a real site can observe a teleport.
+        if s.human_mouse:
+            await self.move_mouse(self.pages[self.active],
+                                  round(s.viewport_width * random.uniform(0.30, 0.70), 1),
+                                  round(s.viewport_height * random.uniform(0.35, 0.75), 1), 160)
         self.verifier.start()
 
     async def _launch(self, fn, launch: dict, extra: dict):
@@ -630,16 +727,43 @@ class BrowserManager:
             return {}
 
     # -- human-like input ----------------------------------------------------------------------
-    async def move_mouse(self, page: Page, x: float, y: float) -> None:
+    async def move_mouse(self, page: Page, x: float, y: float, target_width: float = 100.0) -> None:
         cx, cy = self.cursor
-        dist = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-        steps = int(max(4, min(35, dist / 30)))
-        self.rt.bus.publish({"t": "cursor", "x": x, "y": y, "ms": int(steps * 12)})
-        await page.mouse.move(x, y, steps=steps)
-        self.cursor = (x, y)
+        dist = math.hypot(x - cx, y - cy)
+        if not self.s.human_mouse or dist < 1.5:
+            if dist >= 1.5:
+                steps = int(max(4, min(35, dist / 30)))
+                self.rt.bus.publish({"t": "cursor", "x": x, "y": y, "ms": int(steps * 12)})
+                await page.mouse.move(x, y, steps=steps)
+            self.cursor = (x, y)
+            return
+        vp = page.viewport_size
+        bounds = (float(vp["width"]), float(vp["height"])) if vp else None
+        pts = human_mouse_path((cx, cy), (x, y), target_width, bounds=bounds)
+        # Duration grows with distance and target difficulty, then the path is spread over it.
+        duration = min(1.05, max(0.16, 0.10 + dist / 1300
+                                    + 0.08 * math.log2(dist / max(4.0, min(target_width, 1200.0)) + 1.0)))
+        self.rt.bus.publish({"t": "cursor", "x": x, "y": y, "ms": int(duration * 1000)})
+        for i, p in enumerate(pts):
+            if self.rt.killed:
+                return
+            await page.mouse.move(p[0], p[1])
+            self.cursor = p
+            if i < len(pts) - 1:
+                dt = duration / len(pts) * random.uniform(0.65, 1.35)
+                if i and random.random() < 0.05:          # occasional tiny hesitation
+                    dt += random.uniform(0.015, 0.045)
+                await asyncio.sleep(dt)
+        if not self.rt.killed:
+            await page.mouse.move(x, y)
+            self.cursor = (x, y)
 
-    async def click_at(self, page: Page, x: float, y: float, button: str = "left", count: int = 1) -> None:
-        await self.move_mouse(page, x, y)
+    async def click_at(self, page: Page, x: float, y: float, button: str = "left", count: int = 1,
+                       target_width: float = 100.0) -> None:
+        await self.move_mouse(page, x, y, target_width)
+        if self.rt.killed:
+            return
+        await asyncio.sleep(random.uniform(0.025, 0.08))   # short settle before the press
         self.rt.bus.publish({"t": "click", "x": x, "y": y, "button": button, "count": count})
         await page.mouse.click(x, y, button=button, click_count=count, delay=random.randint(30, 90))
 
@@ -650,7 +774,7 @@ class BrowserManager:
             raise ValueError("element has no visible box")
         x = box["x"] + box["width"] * random.uniform(0.3, 0.7)
         y = box["y"] + box["height"] * random.uniform(0.3, 0.7)
-        await self.click_at(page, x, y, button, count)
+        await self.click_at(page, x, y, button, count, box["width"])
 
     async def mouse_down(self, page: Page, x: float | None = None, y: float | None = None, button: str = "left") -> None:
         if button not in ("left", "right", "middle"):

@@ -56,6 +56,7 @@ class Settings:
     search_fallback_engine: str = "duckduckgo"
     # --- browser compatibility (see docs/COMPATIBILITY.md) -------------------------------------
     stealth: bool = True                 # remove obvious automation tells (webdriver flag, HeadlessChrome UA, ...)
+    human_mouse: bool = True             # curved, variable-speed agent pointer paths (Bézier + Fitts's law)
     user_agent: str | None = None        # override; default = detected Chromium UA without "Headless"
     locale: str | None = None            # e.g. "en-US", "bn-BD"; default = OS/browser default
     timezone: str | None = None          # IANA id, e.g. "Asia/Dhaka"; default = OS default
@@ -130,8 +131,8 @@ class Settings:
 
 
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
-_BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_verification",
-          "tunnel", "tunnel_live", "persist_token", "search_fallback", "tools_default_on"}
+_BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
+          "human_verification", "tunnel", "tunnel_live", "persist_token", "search_fallback", "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "max_output_chars"}
 
