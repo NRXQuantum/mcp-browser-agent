@@ -77,6 +77,10 @@ def test_cli_loopback_default_and_opt_out(tmp_path):
     assert settings_from(build_parser().parse_args(base)).allow_localhost
     assert not settings_from(build_parser().parse_args(base + ["--no-localhost"])).allow_localhost
     assert settings_from(build_parser().parse_args(base + ["--allow-localhost"])).allow_localhost
+    assert not settings_from(build_parser().parse_args(base)).use_existing_context
+    reused = settings_from(build_parser().parse_args(
+        base + ["--cdp-url", "http://127.0.0.1:9222", "--use-existing-context"]))
+    assert reused.use_existing_context and reused.cdp_url.endswith(":9222")
 
 
 def test_domain_matching():

@@ -43,7 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--trusted-scope", help="comma list of domain patterns allowed in FULL CONTROL (default: * = any public site)")
     s.add_argument("--headed", action="store_true", help="show the browser window (needs a display)")
     s.add_argument("--profile", help="named persistent sandbox profile (default: ephemeral)")
-    s.add_argument("--cdp-url", help="connect to an existing Chromium over CDP (a new isolated context is created)")
+    s.add_argument("--cdp-url", help="attach to a Chromium already running with --remote-debugging-port "
+                                     "(default: a fresh isolated context)")
     s.add_argument("--browser-path", help="path to a Chromium executable (e.g. Termux)")
     s.add_argument("--allow-localhost", action="store_true", default=None,
                    help="allow the browser to open loopback dev servers (default: on)")
@@ -56,6 +57,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--insecure-http-remote", action="store_true", default=None,
                    help="DANGEROUS: plain HTTP on a non-loopback host")
     s.add_argument("--allowed-host", action="append", dest="allowed_hosts", help="extra Host header[:port] accepted (tunnels/proxies)")
+    s.add_argument("--use-existing-context", action="store_true", default=None,
+                   help="with --cdp-url, use the browser's real profile/context instead of a fresh isolated one "
+                        "(keeps cookies and HUMAN/Cloudflare clearance; the agent can see that profile's logins)")
     s.add_argument("--no-open-hint", action="store_true")
     s.add_argument("--no-human-verification", dest="human_verification", action="store_const", const=False, default=None,
                    help="turn OFF the CAPTCHA/human-check assistance (default: on)")
@@ -98,6 +102,7 @@ def settings_from(args):
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
+                                               "use_existing_context",
                                                "addons", "tunnel", "tunnel_live", "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"

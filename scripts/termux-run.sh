@@ -187,16 +187,26 @@ if [ "$START_BROWSER" = 1 ]; then
 
   CHROME_FLAGS=(
     --headless
-    --disable-gpu
+    # Keep WebGL alive: PX/HUMAN and other bot checks use it, and a missing WebGL context is a
+    # strong automation signal. Do NOT pass --disable-gpu/--disable-software-rasterizer here.
+    --enable-unsafe-swiftshader
+    --force-color-profile=srgb
     --disable-dev-shm-usage
-    --disable-software-rasterizer
     --no-first-run
     --no-default-browser-check
     --remote-debugging-port=0
     --remote-debugging-address=127.0.0.1
+    --window-size=1280,800
+    --disable-blink-features=AutomationControlled
     --user-data-dir="$PROFILE"
     about:blank
   )
+  # The process UA must not say HeadlessChrome. Derive it from the actual binary and let the
+  # agent adopt this context (--use-existing-context) so cookies/clearance persist in PROFILE.
+  CHROME_VER=$("$CHROME_BIN" --version 2>/dev/null | awk '{print $2}' | cut -d. -f1)
+  if [ -n "$CHROME_VER" ]; then
+    CHROME_FLAGS+=(--user-agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VER}.0.0.0 Safari/537.36")
+  fi
   # Android's bionic/seccomp layer makes the Chromium sandbox unreliable on
   # many devices. The agent still runs inside the Android app sandbox.
   if [ "${MBA_CHROMIUM_NO_SANDBOX:-1}" != "0" ]; then
@@ -221,6 +231,12 @@ if [ "$START_BROWSER" = 1 ]; then
   CDP_PORT=$(head -n 1 "$PROFILE/DevToolsActivePort")
   [ -n "$CDP_PORT" ] || die "could not read the Chromium DevTools port"
   export MBA_CDP_URL="http://127.0.0.1:$CDP_PORT"
+  # This Chromium is started with our own dedicated persistent profile (not the user's daily
+  # browser), so adopt its default context instead of an empty one; that is what makes a solved
+  # HUMAN/Cloudflare check and normal cookies survive to the next run.
+  if ! has_arg --use-existing-context; then
+    ARGS+=(--use-existing-context)
+  fi
   ok "Chromium ready (CDP on 127.0.0.1:$CDP_PORT)"
 else
   [ -n "$EXTERNAL_CDP" ] && export MBA_CDP_URL="$EXTERNAL_CDP"

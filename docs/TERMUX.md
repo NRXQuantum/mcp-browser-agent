@@ -94,7 +94,10 @@ That single command:
 
 1. starts a headless Chromium with remote debugging on a random loopback
    port (a persistent profile under `$MBA_HOME/chromium-profile`; add
-   `--fresh-profile` for a throw-away profile);
+   `--fresh-profile` for a throw-away profile). SwiftShader **WebGL is
+   enabled** and the agent adopts that profile's context
+   (`--use-existing-context`), so cookies and HUMAN/Cloudflare clearance
+   survive restarts;
 2. starts `mcp-browser-agent serve` against it over CDP;
 3. prints the authenticated live-view URL (and opens it in the Android
    browser when run from an interactive terminal), plus the public MCP URL
@@ -118,6 +121,7 @@ mcp-browser-agent-termux --fresh-profile        # clean throw-away Chromium prof
 mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
 mcp-browser-agent-termux --port 8765 --mcp-port 8766
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
+mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222 --use-existing-context  # reuse its profile/cookies
 mcp-browser-agent-termux --transport stdio
 mcp-browser-agent-termux --no-localhost         # block loopback dev servers again
 ```
@@ -214,6 +218,19 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   or let `search_fallback` use DuckDuckGo/Brave/Bing. The agent never
   solves or bypasses a CAPTCHA. A persistent profile (the default) helps
   because cookies/consent survive restarts.
+* **Fiverr / HUMAN ("It needs a human touch", "Press & Hold") keeps retrying** —
+  this is PerimeterX/HUMAN's challenge, not an ordinary login loop. The old
+  launcher passed `--disable-gpu --disable-software-rasterizer`, which left
+  WebGL **null**; HUMAN uses WebGL, so the challenge could fail to render or
+  reject every hold. The launcher now enables SwiftShader WebGL and keeps
+  the persistent profile context. Press and hold the button until it fills;
+  the touch is sent immediately while a check is showing. If HUMAN still
+  loops, it has classified the browser/network as automation or a bad IP:
+  the reliable fix is a human-attended browser (the same persistent profile,
+  or `--cdp-url` + `--use-existing-context`), not more stealth patches.
+  HUMAN also counts repeated solves; if you have retried many times, try
+  `--fresh-profile` once to start from a clean cookie jar. The project never
+  solves or bypasses the challenge.
 * **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
   the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
 * **`pydantic_core` import error after `pkg upgrade python`** — the

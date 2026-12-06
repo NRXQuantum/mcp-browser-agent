@@ -37,6 +37,9 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 | DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
 | `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
 | Agent pointer path (curved Bézier + Fitts's law, jitter, overshoot) | PASS (`test_human_mouse_path_is_curved_and_lands_exactly`); a straight, constant-speed line is itself a bot signal |
+| Fiverr / HUMAN ("It needs a human touch") challenge page | **Detected** (`test_px_human_touch_page_is_detected`); browser/network classification can still block automation, so the challenge is handed to the human, never solved |
+| Termux launcher WebGL (old `--disable-gpu --disable-software-rasterizer`) | **Broken** — WebGL1/2 returned `null` over CDP; fixed by enabling SwiftShader. HUMAN/PerimeterX uses WebGL, so this mattered |
+| Persistent profile over CDP | PASS — the agent now adopts the launcher's default context (`--use-existing-context`) instead of an empty one, so cookies/clearance survive restarts |
 
 Google's interstitial is a human-verification challenge, not a fingerprint bug: the project **does not solve or bypass
 it**. `search_fallback` (default on) retries the same query on DuckDuckGo when a search URL lands on a challenge, and the

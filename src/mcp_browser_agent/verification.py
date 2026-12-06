@@ -23,6 +23,14 @@ DETECT_JS = r"""() => {
     return r.width >= minW && r.height >= minH && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
   if (/(^|\.)google\.[a-z.]+$/.test(host) && path.startsWith('/sorry'))
     return {kind: 'google-unusual-traffic', hint: 'Google asks you to verify you are human.'};
+  // HUMAN/PerimeterX's full-page block ("It needs a human touch"). #px-captcha is the
+  // challenge container; the js.px-cloud.net sensor frame also appears on normal pages, so
+  // never use that alone as the signal. The container can say "Loading challenge" before the
+  // iframe becomes visible, and the user still needs to know to wait/hold.
+  if (document.querySelector('#px-captcha') || title.includes('it needs a human touch') ||
+      href.includes('px-captcha') ||
+      [...document.querySelectorAll('iframe')].some(f => /captcha\.px-cdn\.net|perimeterx\.net/i.test(f.src || '')))
+    return {kind: 'px-challenge', hint: 'HUMAN/PerimeterX check: press and hold the button until it fills.'};
   if (href.includes('__cf_chl') || title === 'just a moment...' || title === 'attention required! | cloudflare' ||
       text.includes('checking if the site connection is secure') || text.includes('verify you are human by completing'))
     return {kind: 'cloudflare-challenge', hint: 'A Cloudflare check is waiting. Complete it, then it continues.'};
@@ -39,7 +47,8 @@ DETECT_JS = r"""() => {
   }
   if (text.length < 2500 && (text.includes('press & hold') || text.includes('press and hold') || text.includes('are you a robot') ||
       text.includes("i'm not a robot") || text.includes('verify you are human') || text.includes('confirm you are human') ||
-      text.includes('unusual traffic from your computer') || title.includes('captcha') || title.includes('are you a human') ||
+      text.includes('unusual traffic from your computer') || text.includes('it needs a human touch') ||
+      title.includes('captcha') || title.includes('are you a human') ||
       title.includes('human verification')))
     return {kind: 'human-check', hint: 'The site wants to confirm you are human.'};
   return null;

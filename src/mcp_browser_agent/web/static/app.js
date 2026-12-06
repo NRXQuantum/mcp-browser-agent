@@ -316,6 +316,16 @@ st.addEventListener("pointerdown", (e) => {
   const p = pos(e);
   g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, mode: "pending", p, t0: Date.now(), buf: [] };
   human(true);
+  if (S.verification && /press\s*(?:&|and)\s*hold/i.test(S.verification.hint || "")) {
+    // A HUMAN/PerimeterX "press & hold" check must see the pointer go down NOW and stay
+    // down for the whole hold. Waiting for the 450 ms long-press timer would shorten the
+    // hold (and treating movement as scroll would cancel it), so during a hold check the
+    // touch goes straight to the page as a real press. Other checks keep normal scrolling.
+    g.mode = "hold";
+    send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...p });
+    ripple(p.x, p.y, true);
+    return;
+  }
   g.timer = setTimeout(() => {                                         // long-press => press & hold, then drag
     if (!g || g.mode !== "pending") return;
     g.mode = "hold"; navigator.vibrate && navigator.vibrate(30);

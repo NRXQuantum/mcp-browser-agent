@@ -356,6 +356,7 @@ class BrowserManager:
         self.pw = None
         self.browser: Browser | None = None
         self.context: BrowserContext | None = None
+        self._owns_context = True
         self.pages: list[Page] = []
         self.active = 0
         self.cursor = (0.0, 0.0)                 # CDP's actual initial pointer position
@@ -445,8 +446,16 @@ class BrowserManager:
             ctx_opts["user_agent"] = s.user_agent
         if s.cdp_url:
             self.browser = await self.pw.chromium.connect_over_cdp(s.cdp_url)
-            self._apply_ua(ctx_opts, self.browser.version)
-            self.context = await self.browser.new_context(**ctx_opts)  # NEW isolated context, never the default one
+            if s.use_existing_context and self.browser.contexts:
+                # Use the browser's REAL profile instead of an empty incognito-style context.
+                # This is what keeps cookies, logins and HUMAN/Cloudflare clearance across runs.
+                # Opt-in: the agent can then see whatever is logged into that profile.
+                self.context = self.browser.contexts[0]
+                self._owns_context = False
+                self.rt.audit.write("cdp_context", mode="existing")
+            else:
+                self._apply_ua(ctx_opts, self.browser.version)
+                self.context = await self.browser.new_context(**ctx_opts)  # isolated, never the default one
         elif s.profile:
             pdir = Path(s.home) / "profiles" / files.safe_filename(s.profile)
             pdir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -497,7 +506,7 @@ class BrowserManager:
         self._closing = True
         self.verifier.stop()
         try:
-            if self.context:
+            if self.context and self._owns_context:
                 await self.context.close()
             if self.browser:
                 await self.browser.close()

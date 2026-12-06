@@ -46,7 +46,8 @@ class Settings:
     # --- browser -----------------------------------------------------------------------
     headless: bool = True
     profile: str | None = None           # named persistent sandbox profile
-    cdp_url: str | None = None           # connect to a remote Chromium (new isolated context)
+    cdp_url: str | None = None           # connect to a remote Chromium (new isolated context by default)
+    use_existing_context: bool = False   # CDP: adopt the browser's real profile/context (keeps cookies/clearance)
     browser_path: str | None = None      # custom Chromium executable (e.g. Termux)
     proxy: str | None = None
     viewport_width: int = 1280
@@ -132,7 +133,8 @@ class Settings:
 
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
-          "human_verification", "tunnel", "tunnel_live", "persist_token", "search_fallback", "tools_default_on"}
+          "use_existing_context", "human_verification", "tunnel", "tunnel_live", "persist_token", "search_fallback",
+          "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "max_output_chars"}
 

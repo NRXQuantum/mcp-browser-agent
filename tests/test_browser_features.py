@@ -13,6 +13,7 @@ DRAG_PAGE = b"""<html><body style="margin:0"><div id=box style="width:300px;heig
 ['mousedown','mouseup','mousemove'].forEach(t=>box.addEventListener(t,e=>{if(t!=='mousemove'||e.buttons)L.push(t+':'+e.button+':'+e.buttons);document.getElementById('log').textContent=L.join(',')}));
 </script></body></html>"""
 CHALLENGE = b"<html><title>Human verification</title><body><h1>Please verify you are human</h1><p>Press and hold the button</p></body></html>"
+PX_CHALLENGE = b"<html><title>It needs a human touch</title><body><h1>It needs a human touch</h1><div id=px-captcha>Loading challenge</div><p>Complete the task and we'll get you right back in.</p></body></html>"
 OK = b"<html><title>fine</title><body><p>all good</p></body></html>"
 
 
@@ -180,6 +181,22 @@ async def test_human_verification_off_via_settings(home):
         assert not rt.human_verification_enabled
     finally:
         await bm.stop()
+
+
+async def test_px_human_touch_page_is_detected(home):
+    """Fiverr/HUMAN's block page says 'It needs a human touch' and #px-captcha; detect it even
+    while the inner challenge is still 'Loading challenge' (no visible iframe yet)."""
+    srv = serve(lambda p: PX_CHALLENGE)
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    try:
+        await call(rt, "navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/")
+        assert await until(lambda: rt.verification)
+        assert rt.verification["kind"] == "px-challenge"
+        assert "hold" in rt.verification["hint"].lower()
+    finally:
+        await bm.stop()
+        srv.shutdown()
 
 
 async def test_multi_hop_redirect_to_control_port_is_not_returned(env):
