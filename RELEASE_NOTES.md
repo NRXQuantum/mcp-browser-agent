@@ -1,7 +1,7 @@
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all
-previous functionality. **111 tests pass** in the audit environment
+previous functionality. **115 tests pass** in the audit environment
 (Android/Termux aarch64, Python 3.14, system Chromium).
 
 ## Add-ons (never reachable by the agent)
@@ -25,9 +25,10 @@ State is stored in `state.json`; all installs, tunnel starts and stops are audit
 - Mobile live view: touch/click, drag, long press, mouse down/up, touch-to-mouse
   and automatic keyboard focus over the real WebSocket path.
 - Stealth compatibility flags, redirect-hop stability, explicit mouse
-  hold/release and `release_all_inputs`. The fingerprint patches now also align
-  client-hint brands, `Function.prototype.toString`, and the SwiftShader WebGL
-  renderer with a normal Chrome.
+  hold/release and `release_all_inputs`. The fingerprint patches also align
+  `Function.prototype.toString` and the SwiftShader WebGL renderer with a normal
+  Chrome. Client hints are left untouched so JS `navigator.userAgentData` matches
+  the real HTTP `Sec-CH-UA` header (forcing "Google Chrome" there was a tell).
 - Search resilience: `search` and challenged search-URL navigation retry the
   same query on `search_fallback_engine` (DuckDuckGo by default) instead of
   getting stuck on Google's `/sorry` page.

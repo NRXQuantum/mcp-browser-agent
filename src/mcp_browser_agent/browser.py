@@ -267,39 +267,11 @@ STEALTH_JS = """(() => {
     }
   } catch (e) {}
 
-  // Client hints must agree with the UA we send (Chrome/xxx, not bare Chromium).
-  try {
-    const ua = navigator.userAgent || '';
-    const m = /Chrome\\/(\\d+)/.exec(ua);
-    const uad = navigator.userAgentData;
-    if (m && uad) {
-      const major = m[1], full = major + '.0.0.0';
-      const brands = [
-        { brand: 'Google Chrome', version: major },
-        { brand: 'Chromium', version: major },
-        { brand: 'Not.A/Brand', version: '24' },
-      ];
-      const plat = /Windows/.test(ua) ? 'Windows' : /Macintosh/.test(ua) ? 'macOS' : 'Linux';
-      const proto = Object.getPrototypeOf(uad);
-      def(proto, 'brands', { get: mark(() => brands, 'get brands'), configurable: true });
-      def(proto, 'mobile', { get: mark(() => false, 'get mobile'), configurable: true });
-      def(proto, 'platform', { get: mark(() => plat, 'get platform'), configurable: true });
-      const orig = uad.getHighEntropyValues;
-      if (orig) {
-        const wrapped = mark(function getHighEntropyValues(hints) {
-          return orig.call(this, hints).then((v) => Object.assign({}, v, {
-            brands,
-            fullVersionList: [
-              { brand: 'Google Chrome', version: full },
-              { brand: 'Chromium', version: full },
-              { brand: 'Not.A/Brand', version: '24.0.0.0' },
-            ],
-          }));
-        }, 'getHighEntropyValues');
-        def(uad, 'getHighEntropyValues', { value: wrapped, configurable: true });
-      }
-    }
-  } catch (e) {}
+  // Do NOT rewrite navigator.userAgentData. A Chromium build normally reports
+  // brands ["Chromium", ...] and the HTTP Sec-CH-UA header says the same. Injecting
+  // "Google Chrome" here used to disagree with that real header, which is itself an
+  // easy server-side automation signal. The launcher's Chrome-style UA string is what a
+  // normal Chromium build sends anyway, so leaving client hints untouched is consistent.
 
   // Headless Chromium falls back to SwiftShader; report a plausible desktop GPU instead,
   // but keep a real hardware GPU untouched.

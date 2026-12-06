@@ -56,7 +56,10 @@ async def test_stealth_removes_basic_automation_signals(env, site):
     }""")
     assert sig["wd"] in (False, None) and "Headless" not in sig["ua"]
     assert sig["plugins"] > 0 and sig["chrome"] == "object" and sig["langs"] >= 1
-    assert "Google Chrome" in sig["brands"]           # client hints agree with the Chrome UA
+    # Client hints are left as the browser reports them: on Chromium that is "Chromium",
+    # matching the real Sec-CH-UA header. Forcing "Google Chrome" here used to contradict
+    # that header, which is a server-visible tell.
+    assert "Chromium" in sig["brands"] and "Google Chrome" not in sig["brands"]
     assert "SwiftShader" not in sig["gl"]             # headless software renderer hidden
 
 

@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **114 passed**, 0 failed |
+| Full pytest suite | **115 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -32,7 +32,7 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 |---|---|
 | `bot.sannysoft.com` WebDriver / Chrome object / plugins / languages | PASS |
 | `bot.sannysoft.com` WebGL vendor/renderer (headless SwiftShader hidden) | PASS |
-| Client-hint brands agree with the Chrome UA | PASS (`Google Chrome`, `Chromium`) |
+| Client hints match the HTTP header | PASS — JS `navigator.userAgentData.brands` and `Sec-CH-UA` both say `Chromium`; the old "Google Chrome" rewrite made them disagree (measured with a local echo server) |
 | Google search from this carrier IP | **Still `/sorry` "unusual traffic"** even with the patches; the IP/behaviour is the trigger, not a JS tell |
 | DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
 | `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
