@@ -29,6 +29,7 @@ Combined Termux launcher for mcp-browser-agent
 Launcher options:
   --open            open the live view in the Android browser
   --no-open         never open it (default when stdout is not a terminal)
+  --update          check for a new version and ask before installing it
   --no-browser      do not start Chromium (requires --cdp-url)
   --cdp-url URL     use an already-running Chromium (skips launching one)
   --fresh-profile   start Chromium with a clean throw-away profile
@@ -64,11 +65,13 @@ ARGS=()
 OPEN_LIVE=auto
 START_BROWSER=1
 FRESH_PROFILE=0
+UPDATE=0
 EXTERNAL_CDP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --open)        OPEN_LIVE=1; shift ;;
     --no-open)     OPEN_LIVE=0; shift ;;
+    --update)      UPDATE=1; shift ;;
     --no-browser)  START_BROWSER=0; shift ;;
     --fresh-profile) FRESH_PROFILE=1; shift ;;
     --cdp-url)     [ $# -ge 2 ] || die "--cdp-url needs a URL"
@@ -81,6 +84,25 @@ while [ $# -gt 0 ]; do
     *)             ARGS+=("$1"); shift ;;
   esac
 done
+
+# ---------------------------------------------------------------- self-update
+# Deliberately placed before the defaults and before Chromium starts: `update`
+# may replace this very script and the package. Re-exec the (possibly new)
+# launcher afterwards so bash never keeps reading an overwritten file.
+if [ "$UPDATE" = 1 ]; then
+  log "Checking for updates ..."
+  "$AGENT" update
+  RC=$?
+  case "$RC" in
+    0) ;;
+    2) die "an update is available; install it with: mcp-browser-agent update --yes" ;;
+    *) die "update failed (exit $RC); not starting" ;;
+  esac
+  RESTART=()
+  [ "$FRESH_PROFILE" = 1 ] && RESTART+=(--fresh-profile)
+  case "$OPEN_LIVE" in 1) RESTART+=(--open) ;; 0) RESTART+=(--no-open) ;; esac
+  exec bash "$SELF" "${RESTART[@]+"${RESTART[@]}"}" "${ARGS[@]+"${ARGS[@]}"}"
+fi
 
 has_arg() {
   local needle="$1"; shift

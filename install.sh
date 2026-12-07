@@ -128,6 +128,32 @@ download() {  # download URL OUTFILE
   fi
 }
 
+# Record which revision this install came from. `mcp-browser-agent update` uses it
+# to tell an old copy from the latest one. Prefer the source checkout's git HEAD;
+# for a downloaded tarball ask GitHub for the branch head. Never guess when the
+# "source" is the install directory itself (a plain re-install of dependencies).
+REV=""
+resolve_rev() {
+  local rev="" tmp="" sreal="" dreal=""
+  if command -v git >/dev/null 2>&1; then
+    rev=$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)
+  fi
+  if [ -z "$rev" ]; then
+    sreal=$(cd "$SRC" 2>/dev/null && pwd -P)
+    dreal=$(cd "$DEST" 2>/dev/null && pwd -P)
+    [ "$sreal" = "$dreal" ] && return 0
+    local base="${TMPDIR:-}"
+    if [ -z "$base" ]; then [ -n "${PREFIX:-}" ] && base="$PREFIX/tmp" || base="/tmp"; fi
+    tmp=$(mktemp "$base/mba-rev.XXXXXX" 2>/dev/null || true)
+    if [ -n "$tmp" ] && download "https://api.github.com/repos/$REPO/commits/$BRANCH" "$tmp" 2>/dev/null; then
+      rev=$(sed -n 's/^[[:space:]]*"sha":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' "$tmp" | head -n 1)
+    fi
+    [ -n "$tmp" ] && rm -f "$tmp"
+  fi
+  REV="$rev"
+}
+write_rev() { [ -n "$REV" ] && printf '%s\n' "$REV" > "$DEST/.mba-rev" 2>/dev/null || true; }
+
 # ---------------------------------------------------------------- source tree
 SELF="${BASH_SOURCE[0]:-}"
 if [ -n "$SRC_ARG" ]; then
@@ -164,6 +190,8 @@ if is_termux; then
   TARGS=(--source "$SRC" --dir "$DEST")
   [ "$WITH_BROWSER" = 1 ] || TARGS+=(--no-browser)
   bash "$SRC/scripts/termux-install.sh" "${TARGS[@]}" || die "Termux installation failed"
+  resolve_rev
+  write_rev
   [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; TMP_DIR=""
 
   if [ "$RUN_MODE" = 1 ]; then
@@ -237,6 +265,7 @@ if [ "$SRC_REAL" != "$DEST_REAL" ]; then
     | ( cd "$DEST" && tar -xf - ) || die "could not copy the source tree"
 fi
 cd "$DEST" || die "cannot enter $DEST"
+resolve_rev
 rm -rf "$TMP_DIR"; TMP_DIR=""
 
 if [ ! -x .venv/bin/python ]; then
@@ -274,6 +303,7 @@ BINDIR="$HOME/.local/bin"
 mkdir -p "$BINDIR" 2>/dev/null && ln -sf "$DEST/.venv/bin/mcp-browser-agent" "$BINDIR/mcp-browser-agent" 2>/dev/null || true
 
 ok "Installed to $DEST"
+write_rev
 printf '\nStart it with:\n  %b\n\nOptional (separate add-ons):\n  --addon external-access   token-free MCP\n  --tunnel                  one-click public Cloudflare URL\n  --tunnel-live             also publish the authenticated live view\n  --addon full-control      allow SAFE -> FULL CONTROL from the Live View\n\n' "${C_BLUE}$DEST/.venv/bin/mcp-browser-agent serve --transport streamable-http --mcp-port 8766${C_RESET}" >&2
 case ":$PATH:" in
   *":$BINDIR:"*) ;;

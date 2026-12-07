@@ -9,6 +9,7 @@ build/
 # runtime data: never commit
 audit.jsonl
 state.json
+.mba-rev
 *.key
 *.pem
 profiles/

@@ -218,6 +218,20 @@ MBA_ADDONS=external-access,cloudflare-tunnel MBA_TUNNEL=1 mcp-browser-agent serv
 ```
 See [docs/ADDONS.md](docs/ADDONS.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
+## Updating
+```bash
+mcp-browser-agent update            # check, then ask before installing
+mcp-browser-agent update --check    # report only (exit 2 = an update is available)
+mcp-browser-agent update --yes      # install without asking
+```
+`update` compares the installed revision with the latest commit on `main`, not just the version number (which changes less often). If nothing is new it says so; an offline or rate-limited check fails cleanly and changes nothing. Installing re-runs the official installer from a freshly downloaded tarball, so `config.yaml`, the browser profile (cookies/clearance), `state.json` and add-ons survive; restart the agent afterwards.
+
+On Termux the launcher can check and update before it starts:
+```bash
+mcp-browser-agent-termux --update
+```
+It asks first (a non-interactive run points you at `mcp-browser-agent update --yes`) and then re-execs the launcher, so a replaced script is never read from an old buffer. Set `MBA_REPO_SLUG` / `MBA_BRANCH` to track a fork and `MBA_GITHUB_TOKEN` to avoid the anonymous GitHub API limit.
+
 ## Permission modes
 | | **SAFE** (default) | **FULL CONTROL** (`--trusted`, or live view → "Full Control…") |
 |---|---|---|
@@ -246,28 +260,18 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, sub-resource redirect hops (top-level navigations are re-validated), pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **117 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
-* 44 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, config precedence, CLI loopback flags, no-shell check.
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **127 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+* 45 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, config precedence, CLI loopback flags, no-shell check.
 * 21 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, session save/restore masking & path containment, script guard, prompt-injection fencing, all built-in tools on and disable/re-enable flow.
 * 11 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, WebSocket auth + frames/cursor/click events, shared input, human touch holding new agent actions until release, and a **real-browser UI test** (fragment login, watch, shared click/typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
 * 16 add-ons/tunnel: add-on gating and typed phrases, token-free MCP over real HTTP, tunnel argv for every port, live-tunnel port + Origin registration, fake-cloudflared URL parsing, and authenticated live-view tunnel API.
-* 9 browser hardening/verification: stealth flags and fingerprint patches (webdriver/UA/WebGL/service workers/permissions), mouse down/up + drag, search fallback after a human check, CAPTCHA hand-off (never solved, no forced takeover), redirect stability.
+* 11 browser hardening/verification: stealth flags and fingerprint patches (webdriver/UA/WebGL/service workers/permissions), mouse down/up + drag, search fallback after a human check, CAPTCHA hand-off (never solved, no forced takeover), redirect stability.
 * 4 plugins: hash quarantine, tamper/unload, default-on built-in tools with explicit opt-out, plugin opt-in.
 * 2 touch/mobile: tap, drag, long press, touch-to-mouse and keyboard focus through the real WebSocket/UI path.
-* 2 installer/launcher: Termux add-on/tunnel flag hand-off and public MCP/live-view URL display.
+* 4 installer/launcher: Termux add-on/tunnel flag hand-off, public MCP/live-view URL display, stale `DevToolsActivePort` handling, and `--update` re-exec.
+* 9 self-update: revision comparison, `--check`/`--yes`, interactive decline, `.mba-rev` stamping, and clean failure on network/installer errors.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.
 Not run by hand in this audit: macOS, Windows, headed mode and real-world sites (tests use local fixtures, not the internet); automated tests use a fake `cloudflared` rather than Cloudflare. This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
-
-## Publish to GitHub
-```bash
-cd mcp-browser-agent
-git init -b main && git add -A && git commit -m "Release v0.2.0"   # (already done in this checkout)
-git remote add origin git@github.com:NRXQuantum/mcp-browser-agent.git
-git push -u origin main
-git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0
-gh release create v0.2.0 --title "v0.2.0" --notes-file RELEASE_NOTES.md
-# optional: python -m build && twine upload dist/*   (replace NRXQuantum in README/pyproject URLs first)
-```
 
 ## Credits / Acknowledgements
 | Project | License | Copyright / source | Use |

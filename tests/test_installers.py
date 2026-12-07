@@ -169,3 +169,42 @@ printf '%s' "$MBA_CDP_URL" > "$FAKE_AGENT_URL"
     port = port_file.read_text("utf-8").strip() if port_file.exists() else "1"
     assert port != "1", f"the stale port was never replaced:\n{proc.stderr}"
     assert agent_url.read_text("utf-8") == f"http://127.0.0.1:{port}"
+
+
+def test_termux_launcher_update_then_starts_without_the_flag(tmp_path):
+    """`--update` checks first, then re-execs the (possibly replaced) launcher once."""
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "termux-run.sh", scripts / "termux-run.sh")
+    agent = repo / ".venv" / "bin" / "mcp-browser-agent"
+    agent.parent.mkdir(parents=True)
+    calls = tmp_path / "calls"
+    _write_exe(agent, """#!/usr/bin/env bash
+if [ "$1" = update ]; then
+  echo update >> "$FAKE_CALLS"
+  exit 0
+fi
+printf 'serve' >> "$FAKE_CALLS"
+for a in "$@"; do printf ' %s' "$a" >> "$FAKE_CALLS"; done
+printf '\\n' >> "$FAKE_CALLS"
+exit 0
+""")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "MBA_HOME": str(tmp_path / "data"),
+        "PLAYWRIGHT_NODEJS_PATH": "/bin/true",
+        "FAKE_CALLS": str(calls),
+    }
+    proc = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--update", "--no-browser",
+         "--cdp-url", "http://127.0.0.1:1", "--no-open"],
+        env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = calls.read_text().splitlines()
+    assert lines[0] == "update"
+    assert lines[1].startswith("serve"), lines
+    assert "--update" not in lines[1]
+    assert "--cdp-url http://127.0.0.1:1" in lines[1]

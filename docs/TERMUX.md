@@ -117,6 +117,7 @@ Handy options (everything else is passed to `serve`):
 ```bash
 mcp-browser-agent-termux --open                 # open live view
 mcp-browser-agent-termux --no-open              # never open it
+mcp-browser-agent-termux --update               # check/update first, then start
 mcp-browser-agent-termux --tunnel               # public MCP quick tunnel
 mcp-browser-agent-termux --tunnel --tunnel-live # public MCP + authenticated live view
 mcp-browser-agent-termux --fresh-profile        # clean throw-away Chromium profile

@@ -358,6 +358,13 @@ if [ "$WITH_BROWSER" = 1 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------- revision stamp
+# `mcp-browser-agent update` compares this with the latest main commit.
+if command -v git >/dev/null 2>&1; then
+  REV=$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)
+  [ -n "$REV" ] && printf '%s\n' "$REV" > "$DEST/.mba-rev" 2>/dev/null || true
+fi
+
 printf '\n%b\n\n' "${C_GREEN}Installation complete.${C_RESET}" >&2
 printf 'Start everything with one command (Chromium + agent together):\n  %b\n' "${C_BLUE}mcp-browser-agent-termux${C_RESET}" >&2
 cat >&2 <<EOF

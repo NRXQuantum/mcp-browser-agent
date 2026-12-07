@@ -1,4 +1,4 @@
-"""Command line: serve | tools | plugins | audit | docs | token."""
+"""Command line: serve | update | tools | plugins | audit | docs | token."""
 from __future__ import annotations
 
 import argparse
@@ -94,6 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
     tn.add_argument("--live", action="store_true", help="publish the live view port instead of the MCP port")
     d = sub.add_parser("docs", help="write docs/TOOLS.md from the registry"); add_common(d)
     d.add_argument("--out", default="docs/TOOLS.md")
+    u = sub.add_parser("update", help="check GitHub for a newer version and optionally install it")
+    u.add_argument("--check", action="store_true", help="only report whether an update is available")
+    u.add_argument("--yes", "-y", action="store_true", help="install without asking for confirmation")
     return ap
 
 
@@ -266,6 +269,9 @@ def main(argv=None) -> int:
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help", "--version"):
         argv = ["serve"] + argv
     args = ap.parse_args(argv)
+    if args.cmd == "update":
+        from .update import cmd_update
+        return cmd_update(args)
     if args.cmd == "serve":
         try:
             asyncio.run(serve(args))
