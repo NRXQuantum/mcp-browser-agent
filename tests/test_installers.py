@@ -87,3 +87,85 @@ sleep 4
     assert "Public MCP URL: https://fake-mcp-1234.trycloudflare.com/mcp" in proc.stderr
     assert "Public Live View: https://fake-live-1234.trycloudflare.com/" in proc.stderr
     assert "http://localhost:18765/#token=" in proc.stderr
+
+
+def test_termux_launcher_ignores_stale_devtools_port(tmp_path):
+    """A leftover DevToolsActivePort from a killed run must not be reused.
+
+    Chromium writes that file only after it listens, but a previous run that was
+    killed leaves the old port behind. The launcher used to see the stale file on
+    its first loop iteration, report "ready" with the dead port and the agent then
+    failed with ECONNREFUSED while Chromium was still starting on another port.
+    """
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "termux-run.sh", scripts / "termux-run.sh")
+
+    home = tmp_path / "data"
+    profile = home / "chromium-profile"
+    profile.mkdir(parents=True)
+    (profile / "DevToolsActivePort").write_text("1\n/devtools/browser/stale", "utf-8")
+
+    # Fake Chromium: start slowly, then serve /json/version on a fresh random port.
+    # Port 1 above is never listening, so trusting the stale file cannot succeed.
+    chrome = _write_exe(tmp_path / "fake-chromium", f"""#!{sys.executable}
+import http.server, json, os, sys, time
+
+if "--version" in sys.argv[1:]:
+    print("Chromium 123.0.0.0")
+    raise SystemExit(0)
+
+profile = ""
+for arg in sys.argv[1:]:
+    if arg.startswith("--user-data-dir="):
+        profile = arg.split("=", 1)[1]
+time.sleep(1.5)  # a naive launcher returns instantly with the stale port
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{"webSocketDebuggerUrl": "ws://127.0.0.1:%d/devtools/browser/fake" % Server.server_port}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+Server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(os.path.join(profile, "DevToolsActivePort"), "w", encoding="utf-8") as fh:
+    fh.write("%d\\n/devtools/browser/fake" % Server.server_port)
+with open(os.environ["FAKE_CHROME_PORT"], "w", encoding="utf-8") as fh:
+    fh.write(str(Server.server_port))
+Server.serve_forever()
+""")
+
+    agent = repo / ".venv" / "bin" / "mcp-browser-agent"
+    agent.parent.mkdir(parents=True)
+    _write_exe(agent, """#!/usr/bin/env bash
+printf '%s' "$MBA_CDP_URL" > "$FAKE_AGENT_URL"
+""")
+    os.symlink(sys.executable, repo / ".venv" / "bin" / "python")
+
+    port_file = tmp_path / "chrome.port"
+    agent_url = tmp_path / "agent.url"
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "MBA_HOME": str(home),
+        "MBA_CHROMIUM_BIN": str(chrome),
+        "PLAYWRIGHT_NODEJS_PATH": "/bin/true",
+        "FAKE_CHROME_PORT": str(port_file),
+        "FAKE_AGENT_URL": str(agent_url),
+    }
+    proc = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--no-open"],
+        env=env, capture_output=True, text=True, timeout=60, cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Chromium ready" in proc.stderr, proc.stderr
+    port = port_file.read_text("utf-8").strip() if port_file.exists() else "1"
+    assert port != "1", f"the stale port was never replaced:\n{proc.stderr}"
+    assert agent_url.read_text("utf-8") == f"http://127.0.0.1:{port}"

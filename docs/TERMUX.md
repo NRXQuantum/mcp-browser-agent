@@ -94,10 +94,12 @@ That single command:
 
 1. starts a headless Chromium with remote debugging on a random loopback
    port (a persistent profile under `$MBA_HOME/chromium-profile`; add
-   `--fresh-profile` for a throw-away profile). SwiftShader **WebGL is
-   enabled** and the agent adopts that profile's context
-   (`--use-existing-context`), so cookies and HUMAN/Cloudflare clearance
-   survive restarts;
+   `--fresh-profile` for a throw-away profile). A `DevToolsActivePort` left by
+   an earlier run is discarded, and the launcher only continues once Chromium's
+   `/json/version` endpoint answers, so a killed run cannot hand the agent a
+   dead port. SwiftShader **WebGL is enabled** and the agent adopts that
+   profile's context (`--use-existing-context`), so cookies and
+   HUMAN/Cloudflare clearance survive restarts;
 2. starts `mcp-browser-agent serve` against it over CDP;
 3. prints the authenticated live-view URL (and opens it in the Android
    browser when run from an interactive terminal), plus the public MCP URL
@@ -236,6 +238,13 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   HUMAN also counts repeated solves; if you have retried many times, try
   `--fresh-profile` once to start from a clean cookie jar. The project never
   solves or bypasses the challenge.
+* **`connect_over_cdp ... ECONNREFUSED 127.0.0.1:<port>` right after
+  "Chromium ready"** — an older launcher reused the `DevToolsActivePort`
+  left by a killed run. The current launcher deletes that file and waits for
+  Chromium's `/json/version` endpoint before starting the agent. Update the
+  install (`bash ~/mcp-browser-agent/scripts/termux-install.sh` or re-run the
+  installer); if a stale profile still misbehaves, start once with
+  `--fresh-profile`.
 * **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
   the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
 * **`pydantic_core` import error after `pkg upgrade python`** — the

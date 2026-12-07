@@ -182,6 +182,11 @@ if [ "$START_BROWSER" = 1 ]; then
     fi
     rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie" 2>/dev/null
   fi
+  # Never trust a DevToolsActivePort left behind by an earlier run. Chromium writes it
+  # once it is listening; if an old file is still there, a naive wait loop returns
+  # instantly with the *old* port and the agent gets ECONNREFUSED while Chromium is
+  # still starting on a different one. Delete it first and probe the endpoint below.
+  rm -f "$PROFILE/DevToolsActivePort" 2>/dev/null
   mkdir -p "$PROFILE" || die "cannot create Chrome profile: $PROFILE"
   log "Profile: $PROFILE$([ "$CLEAN_PROFILE" = 1 ] && printf ' (fresh)')"
 
@@ -213,23 +218,50 @@ if [ "$START_BROWSER" = 1 ]; then
     CHROME_FLAGS=(--no-sandbox "${CHROME_FLAGS[@]}")
   fi
 
+  # A file is not enough: it can exist a moment before the HTTP endpoint answers,
+  # and connect_over_cdp() first fetches /json/version. Require a real response.
+  cdp_ready() {
+    local port="$1" out=""
+    [ -n "$port" ] || return 1
+    if command -v curl >/dev/null 2>&1; then
+      out=$(curl -fsS --max-time 2 "http://127.0.0.1:$port/json/version" 2>/dev/null) || return 1
+    else
+      out=$("$REPO_DIR/.venv/bin/python" - "$port" 2>/dev/null <<'PY'
+import json, sys, urllib.request
+try:
+    with urllib.request.urlopen("http://127.0.0.1:%s/json/version" % sys.argv[1], timeout=2) as r:
+        print(json.dumps(json.load(r)))
+except Exception:
+    raise SystemExit(1)
+PY
+      ) || return 1
+    fi
+    case "$out" in *webSocketDebuggerUrl*) return 0 ;; esac
+    return 1
+  }
+
   log "Starting Chromium ..."
   "$CHROME_BIN" "${CHROME_FLAGS[@]}" >"$CHROME_LOG" 2>&1 &
   CHROME_PID=$!
-  for _ in $(seq 1 60); do
-    [ -f "$PROFILE/DevToolsActivePort" ] && break
+  CDP_PORT=""
+  for _ in $(seq 1 120); do
     if ! kill -0 "$CHROME_PID" 2>/dev/null; then
       tail -n 30 "$CHROME_LOG" >&2 2>/dev/null || true
       die "Chromium exited during startup (see $CHROME_LOG)"
     fi
-    sleep 1
+    if [ -f "$PROFILE/DevToolsActivePort" ]; then
+      CDP_PORT=$(head -n 1 "$PROFILE/DevToolsActivePort" 2>/dev/null | tr -d '\r')
+      if cdp_ready "$CDP_PORT"; then
+        break
+      fi
+      CDP_PORT=""
+    fi
+    sleep 0.5
   done
-  if [ ! -f "$PROFILE/DevToolsActivePort" ]; then
+  if [ -z "$CDP_PORT" ]; then
     tail -n 30 "$CHROME_LOG" >&2 2>/dev/null || true
-    die "Chromium did not expose its DevTools port (see $CHROME_LOG)"
+    die "Chromium did not accept DevTools connections (see $CHROME_LOG)"
   fi
-  CDP_PORT=$(head -n 1 "$PROFILE/DevToolsActivePort")
-  [ -n "$CDP_PORT" ] || die "could not read the Chromium DevTools port"
   export MBA_CDP_URL="http://127.0.0.1:$CDP_PORT"
   # This Chromium is started with our own dedicated persistent profile (not the user's daily
   # browser), so adopt its default context instead of an empty one; that is what makes a solved

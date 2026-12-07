@@ -1,7 +1,7 @@
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all
-previous functionality. **116 tests pass** in the audit environment
+previous functionality. **117 tests pass** in the audit environment
 (Android/Termux aarch64, Python 3.14, system Chromium).
 
 ## Add-ons (never reachable by the agent)
@@ -34,6 +34,10 @@ State is stored in `state.json`; all installs, tunnel starts and stops are audit
   getting stuck on Google's `/sorry` page.
 - The Termux launcher keeps a persistent Chromium profile and adopts the
   Android locale/timezone; `--fresh-profile` restores an ephemeral profile.
+- The Termux launcher no longer trusts a `DevToolsActivePort` left by a killed
+  run. It deletes that file and waits until Chromium's `/json/version` answers
+  before starting the agent, so a stale port can no longer cause an immediate
+  `connect_over_cdp ... ECONNREFUSED` at startup.
 - CAPTCHA/human-verification detection hands off to the human; it never solves
   or bypasses a challenge.
 - The safe top-level re-fetch used for redirect validation is a HUMAN/PerimeterX
