@@ -10,8 +10,9 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from typing import Any
 
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
@@ -21,7 +22,7 @@ from .approvals import Denied
 from .audit import redact_url
 from .runtime import Runtime
 from .urlguard import Blocked
-from .verification import VerificationMonitor
+from .verification import VerificationMonitor, detect
 
 SEARCH_ENGINES = {
     "duckduckgo": "https://duckduckgo.com/?q={query}", "google": "https://www.google.com/search?q={query}",
@@ -355,6 +356,7 @@ class BrowserManager:
         self.human_buttons: set[str] = set()    # subset held by the human (keeps the agent waiting)
         self.detected_browsers: dict[str, str] = {}
         self.verifier = VerificationMonitor(rt, self)
+        self._natural_nav: str | None = None   # URL/"*" whose next top-level request skips route.fetch
         self._closing = False
         rt.browser = self
 
@@ -519,6 +521,13 @@ class BrowserManager:
             # route.fetch() adds latency and is itself an automation tell on some sites.
             await _safe(route.continue_())
             return
+        if self._natural_nav and self._nav_matches(req.url):
+            # A deliberate natural retry (see BrowserManager.goto): route.fetch() sends no
+            # Sec-Fetch-Mode/Dest/Site and uses a different HTTP stack, which HUMAN/PerimeterX
+            # treats as automation. Let Chromium perform a real navigation instead. Redirect
+            # hops are still validated by _on_request; see docs/SECURITY_MODEL.md.
+            await _safe(route.continue_())
+            return
         # Playwright does not re-route redirect hops, so top-level navigations are fetched
         # WITHOUT following redirects: validate every Location ourselves, then let the browser
         # follow it as a fresh (re-validated) request. This closes the multi-hop redirect gap
@@ -536,6 +545,80 @@ class BrowserManager:
             await _safe(route.abort("blockedbyclient"))
         except Exception:
             await _safe(route.abort("failed"))
+
+    def _nav_matches(self, url: str) -> bool:
+        want = self._natural_nav
+        if not want:
+            return False
+        if want == "*":
+            return True
+        return url.split("#", 1)[0].rstrip("/") == want.split("#", 1)[0].rstrip("/")
+
+    @asynccontextmanager
+    async def natural_navigation(self):
+        """Let the next top-level navigation happen in Chromium itself (history/reload)."""
+        self._natural_nav = "*"
+        try:
+            yield
+        finally:
+            self._natural_nav = None
+
+    async def _infra_challenge(self, page: Page, resp: Any) -> str | None:
+        """Return the kind for a 4xx HUMAN/PerimeterX or Cloudflare interstitial, not an app-level CAPTCHA."""
+        if resp is None or resp.status < 400:
+            return None
+        try:
+            found = await detect(page)
+        except Exception:
+            return None
+        return found["kind"] if found and found.get("kind") in ("px-challenge", "cloudflare-challenge") else None
+
+    async def _restore_domain_cookies(self, url: str, before: list[dict]) -> None:
+        """Undo cookies a synthetic challenge response added (e.g. PX's _pxhd), keeping the
+        site's pre-navigation cookies (logins) intact."""
+        host = (urlparse(url).hostname or "").lower()
+        if not host:
+            return
+
+        def match(domain: str | None) -> bool:
+            d = (domain or "").lstrip(".").lower()
+            return bool(d) and (host == d or host.endswith("." + d))
+
+        keys = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+        keep = [{k: c[k] for k in keys if k in c} for c in before if match(c.get("domain"))]
+        domains = {(c.get("domain") or "").lower() for c in await self.context.cookies() if match(c.get("domain"))}
+        for domain in domains:
+            try:
+                await self.context.clear_cookies(domain=domain)
+            except Exception:
+                pass
+        if keep:
+            try:
+                await self.context.add_cookies(keep)
+            except Exception as e:
+                self.rt.audit.write("warning", msg=f"cookie restore failed: {str(e)[:120]}")
+
+    async def goto(self, page: Page, url: str, **kwargs: Any) -> Any:
+        """Navigate; if our safe re-fetch itself triggers an infrastructure challenge, retry once
+        as a real Chromium navigation. The first request still went through the redirect guard,
+        and the challenge response was final (not a redirect), so the retry starts from a URL we
+        already validated."""
+        before = await self.context.cookies() if self.context else []
+        resp = await page.goto(url, **kwargs)
+        kind = await self._infra_challenge(page, resp)
+        target = page.url
+        if not kind or not target.startswith(("http://", "https://")):
+            return resp
+        # A PX/Cloudflare 403 often sets a cookie that marks this session as blocked. The
+        # synthetic request created it, so drop it (and restore the pre-navigation jar) before
+        # the natural retry.
+        await self._restore_domain_cookies(target, before)
+        self.rt.audit.write("natural_navigation", url=redact_url(target), reason=kind)
+        self._natural_nav = target
+        try:
+            return await page.goto(target, **kwargs)
+        finally:
+            self._natural_nav = None
 
     async def _route_ws(self, ws) -> None:
         try:

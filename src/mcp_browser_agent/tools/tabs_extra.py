@@ -9,7 +9,7 @@ async def duplicate_tab(ctx, index: int = -1) -> str:
     src = b.pages[b.active if index < 0 else index]
     await ctx.check_url(src.url) if src.url != "about:blank" else None
     p = await b.context.new_page()
-    await p.goto(src.url, wait_until="domcontentloaded")
+    await b.goto(p, src.url, wait_until="domcontentloaded")
     return "Duplicated."
 
 

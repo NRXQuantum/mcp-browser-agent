@@ -72,7 +72,7 @@ async def navigate(ctx, url: str) -> str:
         url = "https://" + url
     await ctx.check_url(url)
     page = await ctx.page()
-    resp = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded", timeout=30000)
     await ctx.browser.verify_page(page)
     from ..verification import detect
     found = await detect(page)
@@ -96,12 +96,14 @@ async def reload(ctx, hard: bool = False) -> str:
         cdp = await ctx.browser.context.new_cdp_session(page)
         try:
             await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
-            await page.reload(wait_until="domcontentloaded")
+            async with ctx.browser.natural_navigation():
+                await page.reload(wait_until="domcontentloaded")
             await cdp.send("Network.setCacheDisabled", {"cacheDisabled": False})
         finally:
             await cdp.detach()
     else:
-        await page.reload(wait_until="domcontentloaded")
+        async with ctx.browser.natural_navigation():
+            await page.reload(wait_until="domcontentloaded")
     return f"Reloaded {page.url}"
 
 
@@ -109,7 +111,8 @@ async def reload(ctx, hard: bool = False) -> str:
 async def go_back(ctx) -> str:
     """Navigate back in history."""
     page = await ctx.page()
-    r = await page.go_back(wait_until="domcontentloaded")
+    async with ctx.browser.natural_navigation():
+        r = await page.go_back(wait_until="domcontentloaded")
     return f"Now at {page.url}" if r else "No previous page."
 
 
@@ -117,7 +120,8 @@ async def go_back(ctx) -> str:
 async def go_forward(ctx) -> str:
     """Navigate forward in history."""
     page = await ctx.page()
-    r = await page.go_forward(wait_until="domcontentloaded")
+    async with ctx.browser.natural_navigation():
+        r = await page.go_forward(wait_until="domcontentloaded")
     return f"Now at {page.url}" if r else "No next page."
 
 
@@ -299,7 +303,8 @@ async def new_tab(ctx, url: str = "about:blank") -> str:
         await ctx.check_url(url if "://" in url else "https://" + url)
     page = await ctx.browser.context.new_page()
     if url != "about:blank":
-        await page.goto(url if "://" in url else "https://" + url, wait_until="domcontentloaded")
+        target = url if "://" in url else "https://" + url
+        await ctx.browser.goto(page, target, wait_until="domcontentloaded")
         await ctx.browser.verify_page(page)
     return f"Opened tab {ctx.browser.pages.index(page)}"
 
@@ -344,7 +349,7 @@ async def search(ctx, query: str, engine: str = "") -> str:
         url = b.search_engines[engine_name].format(query=quote_plus(query[:500]))
         await ctx.check_url(url)
         page = await ctx.page()
-        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        await b.goto(page, url, wait_until="domcontentloaded", timeout=30000)
         await ctx.browser.verify_page(page)
         found = await detect(page)
         if not found:

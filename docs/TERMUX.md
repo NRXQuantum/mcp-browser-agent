@@ -223,9 +223,14 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   launcher passed `--disable-gpu --disable-software-rasterizer`, which left
   WebGL **null**; HUMAN uses WebGL, so the challenge could fail to render or
   reject every hold. The launcher now enables SwiftShader WebGL and keeps
-  the persistent profile context. Press and hold the button until it fills;
-  the touch is sent immediately while a check is showing. If HUMAN still
-  loops, it has classified the browser/network as automation or a bad IP:
+  the persistent profile context. The agent also found a second cause: its
+  safe top-level re-fetch (used to validate redirect hops) sends no
+  `Sec-Fetch-Mode/Dest/Site` and its 403 response sets PX's `_pxhd` cookie.
+  On a 4xx PX/Cloudflare page the agent now drops the cookies that response
+  set and retries once as a real navigation; Fiverr then loaded normally in
+  the probe. Press and hold the button until it fills; the touch is sent
+  immediately while a check is showing. If HUMAN still loops, it has
+  classified the browser/network as automation or a bad IP:
   the reliable fix is a human-attended browser (the same persistent profile,
   or `--cdp-url` + `--use-existing-context`), not more stealth patches.
   HUMAN also counts repeated solves; if you have retried many times, try

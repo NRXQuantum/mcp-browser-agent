@@ -202,6 +202,45 @@ async def test_px_human_touch_page_is_detected(home):
         srv.shutdown()
 
 
+async def test_natural_retry_when_safe_fetch_looks_automated(home):
+    """Our top-level re-fetch sends no Sec-Fetch-Mode/Dest, which HUMAN/PerimeterX treats as a
+    bot. If that fetch gets a 4xx PX/Cloudflare page, retry once as a real navigation."""
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            if self.path == "/":
+                hits.append(self.headers.get("sec-fetch-mode"))
+            synthetic = self.headers.get("sec-fetch-mode") != "navigate"
+            # The synthetic request sets a cookie that would keep blocking the natural retry;
+            # goto() must drop it (and restore the pre-navigation jar) first.
+            blocked = synthetic or "pxblock=1" in (self.headers.get("cookie") or "")
+            body = PX_CHALLENGE if blocked else OK
+            self.send_response(403 if blocked else 200)
+            if synthetic:
+                self.send_header("Set-Cookie", "pxblock=1; Path=/; Max-Age=600")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    try:
+        await call(rt, "navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/")
+        page = await bm.active_page()
+        assert await page.title() == "fine"
+        assert hits[:2] == [None, "navigate"]                      # synthetic fetch, then a real navigation
+        assert "natural_navigation" in open(rt.settings.audit_log).read()
+        assert not rt.verification
+    finally:
+        await bm.stop()
+        srv.shutdown()
+
+
 async def test_multi_hop_redirect_to_control_port_is_not_returned(env):
     """Regression for the multi-hop gap: only the first hop of a redirect chain reaches Playwright's route handler."""
     rt, bm = env

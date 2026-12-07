@@ -1,7 +1,7 @@
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all
-previous functionality. **115 tests pass** in the audit environment
+previous functionality. **116 tests pass** in the audit environment
 (Android/Termux aarch64, Python 3.14, system Chromium).
 
 ## Add-ons (never reachable by the agent)
@@ -36,6 +36,10 @@ State is stored in `state.json`; all installs, tunnel starts and stops are audit
   Android locale/timezone; `--fresh-profile` restores an ephemeral profile.
 - CAPTCHA/human-verification detection hands off to the human; it never solves
   or bypasses a challenge.
+- The safe top-level re-fetch used for redirect validation is a HUMAN/PerimeterX
+  tell (no `Sec-Fetch-Mode/Dest/Site`). If it gets a 4xx PX/Cloudflare page, the
+  agent drops the cookies that response set and retries once as a real Chromium
+  navigation; Fiverr's "It needs a human touch" hard block is gone in the probe.
 - New tools documented in `docs/TOOLS.md`.
 
 ## Docs, installers and compatibility
