@@ -65,6 +65,7 @@ class Runtime:
         self.takeover = False
         self.human_active = 0          # >0 while the human is touching/typing in the shared view
         self.human_last = 0.0          # last human input time (short grace period)
+        self.human_grace_until = 0.0   # let a just-finished verification settle before the agent resumes
         self.verification: dict[str, Any] | None = None   # active human-verification challenge (see verification.py)
         self.inflight: set[asyncio.Future] = set()
         self.allowed_once: set[str] = set()
@@ -171,10 +172,15 @@ class Runtime:
         """Keyboard/wheel activity: hold new agent actions for a very short grace period."""
         self.human_last = time.time()
 
+    def human_grace(self, seconds: float) -> None:
+        """Keep the agent waiting briefly after a human action (e.g. a verification hold)."""
+        self.human_grace_until = max(self.human_grace_until, time.time() + max(0.0, seconds))
+
     def human_reset(self) -> None:
         """A live-view connection dropped: never leave the agent paused forever."""
         self.human_active = 0
         self.human_last = 0.0
+        self.human_grace_until = 0.0
         self.publish_state()
 
     # -- domain policy ---------------------------------------------------------------------
@@ -267,6 +273,7 @@ class Runtime:
             # Shared control: while a finger/button is down, or for a short grace period after
             # the last keystroke/wheel, let the human finish. The agent is never cancelled.
             touching = (self.human_active > 0 or (time.time() - self.human_last < 0.45)
+                        or time.time() < self.human_grace_until
                         or bool(getattr(self.browser, "human_buttons", None)))
             if not busy and not touching:
                 return

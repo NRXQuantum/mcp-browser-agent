@@ -231,8 +231,17 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   `Sec-Fetch-Mode/Dest/Site` and its 403 response sets PX's `_pxhd` cookie.
   On a 4xx PX/Cloudflare page the agent now drops the cookies that response
   set and retries once as a real navigation; Fiverr then loaded normally in
-  the probe. Press and hold the button until it fills; the touch is sent
-  immediately while a check is showing. If HUMAN still loops, it has
+  the probe. Other headless tells are also patched: the reported screen is a
+  normal 1920x1080 instead of 800x600, `chrome.runtime` exists,
+  `Notification.permission` starts at `default`, WebGL survives
+  `failIfMajorPerformanceCaveat`, and leaked Playwright globals are removed.
+  Press and hold the button until it fills; the touch is sent immediately
+  while a check is showing and the live view shows a hold timer. HUMAN
+  usually needs **8-10 seconds** — do not let go early. The agent adds a
+  short approach path and a little irregular drift so the hold is not a
+  frozen/robotic pointer. If Android interrupts the long press, the button
+  stays down: tap **Release** (or wait for the 30 s safety release) instead
+  of pressing again. If HUMAN still loops, it has
   classified the browser/network as automation or a bad IP:
   the reliable fix is a human-attended browser (the same persistent profile,
   or `--cdp-url` + `--use-existing-context`), not more stealth patches.

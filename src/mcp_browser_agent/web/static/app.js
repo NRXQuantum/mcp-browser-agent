@@ -67,7 +67,7 @@ function handle(ev) {
     case "nav": S.tabs = ev.tabs; $("urlbar").textContent = ev.url; $("urlbar").title = ev.url; renderTabs(); addFeed(ev); break;
     case "approval": S.approvals = (S.approvals || []).filter(a => a.id !== ev.approval.id).concat(ev.approval); tab = "approvals"; openSheetIfMobile(); render(); notifyAttention("Approval needed"); break;
     case "approval_done": S.approvals = (S.approvals || []).filter(a => a.id !== ev.id); render(); break;
-    case "mouse_state": S.buttons = ev.buttons; renderHold(); break;
+    case "mouse_state": S.buttons = ev.buttons; if (!(ev.buttons || []).length) stopHoldClock(); renderHold(); break;
     case "focus": onFocus(ev); break;
     case "verification": onVerification(ev); break;
     case "tunnel": S.tunnel = ev; if (tab === "add-ons") renderPanel(); break;
@@ -119,6 +119,7 @@ function render() {
   $("stage").className = (S.takeover ? "takeover " : "") + (S.killed ? "killed " : "") + (v ? "verify" : "");
   $("vbanner").classList.toggle("hidden", !v);
   if (v) { $("vtext").textContent = `Human check (${v.kind}) — ${v.hint || "complete it in the view below"}. The agent is waiting.`; $("btnVSkip").textContent = "Hide"; }
+  if (!v && !holdStart) holdTip(""); else holdGuide();
   lastVerif = !!v;
   $("touchbar").classList.toggle("hidden", !!S.killed);
   setChip("btnDrag", "scroll", "Drag = scroll", dragScroll); setChip("btnRight", "right", "Right-click", oneRight);
@@ -271,8 +272,15 @@ function notifyAttention(msg) {
   clearInterval(titleT); let n = 0; titleT = setInterval(() => { document.title = (n++ % 2 ? "" : "🔔 " + msg + " — ") + baseTitle; if (n > 12 || !document.hidden && n > 4) { clearInterval(titleT); document.title = baseTitle; } }, 800);
 }
 function onVerification(ev) {
-  if (ev.state === "needed") { S.verification = { kind: ev.kind, hint: ev.hint, url: ev.url }; notifyAttention("Human check needed"); toast("Human check — take your time, the agent is waiting", "", 5000); }
-  else { S.verification = null; toast("Check cleared — agent resumed", "ok", 2500); }
+  if (ev.state === "needed") {
+    S.verification = { kind: ev.kind, hint: ev.hint, url: ev.url };
+    notifyAttention("Human check needed"); toast("Human check — take your time, the agent is waiting", "", 5000);
+    if (isHoldChallenge()) holdTip("Press & hold the button — keep holding until it finishes (often 8-10s).");
+  } else {
+    S.verification = null;
+    if (!holdStart) holdTip("");
+    toast("Check cleared — agent resumed", "ok", 2500);
+  }
   render();
 }
 
@@ -287,7 +295,46 @@ let g = null;                      // active touch gesture
 let lastTap = { t: 0, x: 0, y: 0 };
 let lastHumanAt = 0;
 let sharedHintSeen = LS.get("shared_hint_seen", false);
+let holdStart = 0, holdTimer = null;
 const LONG_MS = 450, SLOP = 10;
+
+function holdTip(msg) {
+  const t = $("holdTip");
+  if (!msg) { t.textContent = ""; t.classList.add("hidden"); return; }
+  t.textContent = msg; t.classList.remove("hidden");
+}
+function startHoldClock() {
+  holdStart = Date.now();
+  clearInterval(holdTimer);
+  const tick = () => {
+    const s = ((Date.now() - holdStart) / 1000).toFixed(1);
+    holdTip(`Holding ${s}s — keep holding until it finishes`);
+  };
+  tick(); holdTimer = setInterval(tick, 200);
+}
+function stopHoldClock() {
+  if (!holdStart) return;
+  clearInterval(holdTimer); holdTimer = null;
+  const secs = (Date.now() - holdStart) / 1000;
+  holdStart = 0;
+  if (secs < 0.4) { holdTip(""); holdGuide(); return; }   // a quick tap, not a hold attempt
+  if (S.verification && secs < 6) {
+    holdTip(`Released after ${secs.toFixed(1)}s — HUMAN often needs 8-10s. Try again and keep holding.`);
+    setTimeout(() => { if (!holdStart) holdTip(""); }, 4500);
+  } else {
+    holdTip(`Held ${secs.toFixed(1)}s`);
+    setTimeout(() => { if (!holdStart) holdTip(""); }, 1600);
+  }
+}
+function isHoldChallenge() {
+  return !!(S.verification && (S.verification.kind === "px-challenge" || /press\s*(?:&|and)\s*hold/i.test(S.verification.hint || "")));
+}
+function holdGuide() {
+  // Show the guidance when a challenge is (re)loaded in a fresh view too, without stepping on
+  // a "released too early" / "hold kept" message that is still on screen.
+  if (S.verification && isHoldChallenge() && !holdStart && $("holdTip").classList.contains("hidden"))
+    holdTip("Press & hold the button — keep holding until it finishes (often 8-10s).");
+}
 
 function hint(msg) {
   if (LS.get("hide_hint", false)) return;
@@ -306,30 +353,42 @@ st.addEventListener("pointerdown", (e) => {
   lastType = e.pointerType; lastHumanAt = Date.now();
   if (S.killed) { toast("Agent is STOPPED. Re-arm it to interact.", "warn"); return; }
   e.preventDefault(); st.focus({ preventScroll: true }); firstTouchHint();
+  // A press that survived an Android pointercancel is still down. Lift it first so the
+  // page never sees a second down without an up (and the Release chip is the normal way).
+  if ((S.buttons || []).length) {
+    for (const b of S.buttons) send({ t: "mouse", type: "up", button: b, ...pos(e) });
+    stopHoldClock();
+  }
   if (e.pointerType === "mouse") {                                     // desktop: 1:1 mouse
     try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     human(true);
-    send({ t: "mouse", type: "move", ...pos(e) }); send({ t: "mouse", type: "down", button: btnName(e), ...pos(e) }); return;
+    const button = btnName(e);
+    send({ t: "mouse", type: "down", button, ...pos(e) });
+    if (button === "left" && isHoldChallenge()) startHoldClock();
+    return;
   }
   if (g) return;                                                       // ignore 2nd finger
   try { st.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   const p = pos(e);
-  g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, mode: "pending", p, t0: Date.now(), buf: [] };
+  g = { id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, hx: p.x, hy: p.y, mode: "pending", p, t0: Date.now(), buf: [] };
   human(true);
-  if (S.verification && /press\s*(?:&|and)\s*hold/i.test(S.verification.hint || "")) {
+  if (isHoldChallenge()) {
     // A HUMAN/PerimeterX "press & hold" check must see the pointer go down NOW and stay
     // down for the whole hold. Waiting for the 450 ms long-press timer would shorten the
     // hold (and treating movement as scroll would cancel it), so during a hold check the
     // touch goes straight to the page as a real press. Other checks keep normal scrolling.
     g.mode = "hold";
-    send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...p });
+    send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...p });
+    startHoldClock();
     ripple(p.x, p.y, true);
     return;
   }
   g.timer = setTimeout(() => {                                         // long-press => press & hold, then drag
     if (!g || g.mode !== "pending") return;
     g.mode = "hold"; navigator.vibrate && navigator.vibrate(30);
-    send({ t: "mouse", type: "move", ...g.p }); send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...g.p }); ripple(g.p.x, g.p.y, true);
+    send({ t: "mouse", type: "down", button: oneRight ? "right" : "left", ...g.p });
+    if (isHoldChallenge()) startHoldClock();
+    ripple(g.p.x, g.p.y, true);
   }, LONG_MS);
 }, { passive: false });
 
@@ -341,7 +400,15 @@ st.addEventListener("pointermove", (e) => {
     clearTimeout(g.timer); g.mode = dragScroll ? "scroll" : "drag";
     if (g.mode === "drag") { g.buf.push({ t: "mouse", type: "move", ...g.p }, { t: "mouse", type: "down", button: "left", ...g.p }); }
   }
-  if (g.mode === "hold") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; send({ t: "mouse", type: "move", ...pos(e) }); } }
+  if (g.mode === "hold") {
+    // Do not stream a fixed 40 Hz grid of identical positions: that is a clean automation
+    // signal. The server adds a small irregular tremor while the button is down; here we
+    // only forward real finger movement.
+    const p = pos(e);
+    if (Math.hypot(p.x - g.hx, p.y - g.hy) < 0.8) return;
+    const n = Date.now();
+    if (n - sentMove > 30 + Math.random() * 25) { sentMove = n; g.hx = p.x; g.hy = p.y; send({ t: "mouse", type: "move", ...p }); }
+  }
   else if (g.mode === "drag") { const n = Date.now(); if (n - sentMove > 25) { sentMove = n; g.buf.push({ t: "mouse", type: "move", ...pos(e) }); } }
   else if (g.mode === "scroll") {
     const r = $("screen").getBoundingClientRect(), k = vw / r.width;
@@ -353,13 +420,24 @@ st.addEventListener("pointermove", (e) => {
 const endPointer = (e, cancel) => {
   if (e.pointerType === "mouse") {
     send({ t: "mouse", type: "up", button: btnName(e), ...pos(e) });
+    stopHoldClock();
     human(false);
     return;
   }
   if (!g || e.pointerId !== g.id) return;
   clearTimeout(g.timer); const gg = g; g = null; const p = pos(e);
   if (gg.mode === "hold") {
+    if (cancel) {
+      // Android may cancel a long press (context menu / gesture) even with touch-action:none.
+      // Do not lift a press the human is still holding: keep it down and let the Release
+      // chip (or the server's 30 s safety net) end it.
+      holdTip("Hold kept — tap Release when done");
+      toast("Long-press was interrupted; the button is still held. Tap Release to let go.", "warn", 5000);
+      human(false);                                                   // the held button still keeps the agent waiting
+      return;
+    }
     send({ t: "mouse", type: "move", ...p }); send({ t: "mouse", type: "up", button: oneRight ? "right" : "left", ...p });
+    stopHoldClock();
     if (oneRight) setRight(false);
   } else if (gg.mode === "drag") {
     gg.buf.push({ t: "mouse", type: "move", ...p }, { t: "mouse", type: "up", button: "left", ...p });

@@ -245,6 +245,21 @@ STEALTH_JS = """(() => {
   if (!window.chrome) {
     def(window, 'chrome', { value: { app: { isInstalled: false }, runtime: {}, loadTimes() {}, csi() {} }, configurable: true, writable: true });
   }
+  // Headless Chromium leaves chrome.runtime undefined on ordinary pages; a normal Chrome
+  // exposes it (with an undefined id outside extensions). Some bot checks look for it.
+  try {
+    if (window.chrome && !window.chrome.runtime) {
+      const noop = mark(function noop() {}, 'noop');
+      def(window.chrome, 'runtime', { value: {
+        id: undefined,
+        connect: mark(function connect() { throw new Error('Could not establish connection. Receiving end does not exist.'); }, 'connect'),
+        sendMessage: mark(function sendMessage() { throw new Error('Could not establish connection. Receiving end does not exist.'); }, 'sendMessage'),
+        getManifest: mark(function getManifest() { return {}; }, 'getManifest'),
+        onConnect: { addListener: noop, removeListener: noop, hasListener: () => false },
+        onMessage: { addListener: noop, removeListener: noop, hasListener: () => false },
+      }, configurable: true });
+    }
+  } catch (e) {}
 
   try {
     if (navigator.plugins.length === 0 && typeof PluginArray !== 'undefined') {
@@ -274,6 +289,17 @@ STEALTH_JS = """(() => {
   // easy server-side automation signal. The launcher's Chrome-style UA string is what a
   // normal Chromium build sends anyway, so leaving client hints untouched is consistent.
 
+  // Sites often request a WebGL context with failIfMajorPerformanceCaveat:true, which returns
+  // null on SwiftShader and then reads as "no WebGL" (a bot signal). Keep the software context.
+  try {
+    const gc = HTMLCanvasElement.prototype.getContext;
+    def(HTMLCanvasElement.prototype, 'getContext', { value: mark(function getContext(type, attrs) {
+      if (attrs && attrs.failIfMajorPerformanceCaveat)
+        attrs = Object.assign({}, attrs, { failIfMajorPerformanceCaveat: false });
+      return gc.call(this, type, attrs);
+    }, 'getContext'), configurable: true, writable: true });
+  } catch (e) {}
+
   // Headless Chromium falls back to SwiftShader; report a plausible desktop GPU instead,
   // but keep a real hardware GPU untouched.
   try {
@@ -300,6 +326,21 @@ STEALTH_JS = """(() => {
           : q.apply(this, arguments);
       }, 'query');
     }
+  } catch (e) {}
+
+  // Headless Chromium reports Notification.permission as "denied" even though the user was
+  // never asked; a real Chrome starts at "default". Keep the usual first-visit state.
+  try {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'denied')
+      def(Notification, 'permission', { get: mark(() => 'default', 'get permission'), configurable: true });
+  } catch (e) {}
+
+  // Playwright normally keeps its bindings in an isolated world, but some builds leak these
+  // globals into the page. They are not needed by our automation path, and a page can read
+  // them as an automation signal.
+  try {
+    for (const k of ['__playwright__binding__', '__playwright__binding__controller__', '__pw_manual', '__pwInitScripts'])
+      delete window[k];
   } catch (e) {}
 })();"""
 
@@ -354,6 +395,11 @@ class BrowserManager:
         self.user_clicks = 0
         self.buttons: set[str] = set()          # mouse buttons currently held down (agent or user)
         self.human_buttons: set[str] = set()    # subset held by the human (keeps the agent waiting)
+        self._hold_task: asyncio.Task | None = None
+        self._hold_pos: tuple[float, float] | None = None
+        self._hold_button: str | None = None
+        self._hold_page: Page | None = None
+        self._screen_sessions: dict[Page, Any] = {}
         self.detected_browsers: dict[str, str] = {}
         self.verifier = VerificationMonitor(rt, self)
         self._natural_nav: str | None = None   # URL/"*" whose next top-level request skips route.fetch
@@ -454,6 +500,8 @@ class BrowserManager:
             await self.move_mouse(self.pages[self.active],
                                   round(s.viewport_width * random.uniform(0.30, 0.70), 1),
                                   round(s.viewport_height * random.uniform(0.35, 0.75), 1), 160)
+        for page in self.pages:
+            await self._apply_screen_metrics(page)
         self.verifier.start()
 
     async def _launch(self, fn, launch: dict, extra: dict):
@@ -643,11 +691,13 @@ class BrowserManager:
         page.on("request", lambda r, _p=page: self._on_request(_p, r))
         page.on("load", lambda _p=page: self.verifier.nudge())
         self.active = len(self.pages) - 1
+        asyncio.ensure_future(self._apply_screen_metrics(page))
         self.rt.bus.publish({"t": "tabs", "tabs": self.tab_info()})
         if self.viewers:
             asyncio.ensure_future(self._restart_cast())
 
     def _on_close(self, page: Page) -> None:
+        self._screen_sessions.pop(page, None)
         if page in self.pages:
             self.pages.remove(page)
         self.pinned.discard(page)
@@ -675,6 +725,7 @@ class BrowserManager:
             return
         self.history.append({"ts": time.time(), "url": redact_url(url)})
         del self.history[:-500]
+        asyncio.ensure_future(self._apply_screen_metrics(page))
         self.rt.bus.publish({"t": "nav", "url": redact_url(url), "tabs": self.tab_info()})
 
     # -- redirect-chain enforcement ---------------------------------------------------------------------
@@ -791,7 +842,128 @@ class BrowserManager:
             return {}
 
     # -- human-like input ----------------------------------------------------------------------
+    # -- screen metrics ---------------------------------------------------------------------
+    async def _apply_screen_metrics(self, page: Page) -> None:
+        """Make the reported screen plausible for a real desktop.
+
+        Headless Chromium reports an 800x600 screen while the window is 1280x800. A screen
+        smaller than the viewport is an easy automation signal (and HUMAN/PerimeterX reads it),
+        so keep the real viewport but describe a normal 1920x1080 desktop around it. This is a
+        compatibility shim, not a CAPTCHA bypass. External --cdp-url browsers are left alone
+        unless they are the launcher's own profile (Termux).
+        """
+        if self.s.cdp_url and not _on_termux():
+            return
+        if not self.context or page.is_closed():
+            return
+        try:
+            cdp = self._screen_sessions.get(page)
+            if cdp is None:
+                cdp = await self.context.new_cdp_session(page)
+                self._screen_sessions[page] = cdp
+            size = page.viewport_size
+            if size:
+                w, h = int(size["width"]), int(size["height"])
+            else:
+                wh = await asyncio.wait_for(page.evaluate("() => [innerWidth, innerHeight]"), 2)
+                w, h = int(wh[0]), int(wh[1])
+            w = max(320, min(3840, w or self.s.viewport_width))
+            h = max(240, min(2160, h or self.s.viewport_height))
+            await cdp.send("Emulation.setDeviceMetricsOverride", {
+                "width": w, "height": h, "deviceScaleFactor": 1, "mobile": False,
+                "screenWidth": max(1920, w), "screenHeight": max(1080, h),
+            })
+        except Exception as e:
+            self.rt.audit.write("warning", msg=f"screen emulation failed: {str(e)[:120]}")
+
+    # -- human press & hold -----------------------------------------------------------------
+    def _human_busy(self) -> bool:
+        # Also stop agent pointer work as soon as a challenge is showing: the human needs the
+        # button/cursor to stay where they put it while they solve it.
+        return bool(self.rt.human_active > 0 or self.human_buttons or self.rt.verification)
+
+    async def _human_approach(self, page: Page, x: float, y: float) -> None:
+        """Walk the pointer to a verification button instead of teleporting onto it.
+
+        The hold gesture is scored on the approach as well as the hold itself. A single
+        CDP mouse move from the old position is a very clean straight teleport; this short
+        eased path (with a slight bow and timing jitter) is what a hand normally produces.
+        """
+        cx, cy = self.cursor
+        dist = math.hypot(x - cx, y - cy)
+        if dist < 2.0:
+            await _safe(page.mouse.move(x, y))
+            self.cursor = (x, y)
+            return
+        steps = max(4, min(12, int(dist / 30)))
+        duration = min(0.34, max(0.11, 0.09 + dist / 1800))
+        nx, ny = -(y - cy) / max(dist, 1.0), (x - cx) / max(dist, 1.0)
+        bow = random.uniform(-0.12, 0.12) * min(dist * 0.25, 24.0)
+        for i in range(1, steps + 1):
+            t = i / steps
+            ease = t * t * (3 - 2 * t)
+            px = cx + (x - cx) * ease + nx * bow * math.sin(math.pi * t)
+            py = cy + (y - cy) * ease + ny * bow * math.sin(math.pi * t)
+            await _safe(page.mouse.move(px, py))
+            self.cursor = (px, py)
+            if i < steps:
+                await asyncio.sleep(duration / steps * random.uniform(0.65, 1.35))
+        await _safe(page.mouse.move(x, y))
+        self.cursor = (x, y)
+
+    def _stop_hold_motion(self) -> None:
+        task = self._hold_task
+        self._hold_task = None
+        self._hold_pos = None
+        self._hold_button = None
+        self._hold_page = None
+        if task and not task.done():
+            task.cancel()
+
+    def _start_hold_motion(self, page: Page, x: float, y: float, button: str) -> None:
+        if not self.rt.verification or button != "left":
+            return
+        self._stop_hold_motion()
+        self._hold_pos = (x, y)
+        self._hold_button = button
+        self._hold_page = page
+        self._hold_task = asyncio.ensure_future(self._hold_loop(page, button))
+
+    async def _hold_loop(self, page: Page, button: str) -> None:
+        """Tiny, irregular drift while a human holds a verification button.
+
+        HUMAN/PerimeterX scores micro-movements during the hold. A perfectly still pointer
+        (or one that moves on a fixed 25 ms grid) is a clean automation signal; a hand
+        trembles, pauses and drifts by a pixel or two. The button is never released here
+        except by the 30 s safety net, so the human remains in control.
+        """
+        start = time.monotonic()
+        phase = random.uniform(0, math.tau)
+        drift = random.uniform(0.5, 1.6)
+        while not self._closing and not self.rt.killed:
+            if self._hold_button != button or button not in self.buttons:
+                return
+            if time.monotonic() - start > 30.0:
+                # Do not let release_all() cancel THIS task (that would abort the release).
+                self._hold_task = None
+                self._hold_button = None
+                self._hold_pos = None
+                self._hold_page = None
+                await self.release_all()
+                return
+            await asyncio.sleep(random.uniform(0.045, 0.17))
+            if random.random() < 0.10:                    # a real hand pauses now and then
+                await asyncio.sleep(random.uniform(0.08, 0.22))
+            bx, by = self._hold_pos or self.cursor
+            t = time.monotonic() - start
+            nx = bx + math.sin(t * 1.9 + phase) * drift + random.uniform(-0.3, 0.3)
+            ny = by + math.cos(t * 1.4 + phase) * drift * 0.7 + random.uniform(-0.3, 0.3)
+            await _safe(page.mouse.move(nx, ny))
+            self.cursor = (nx, ny)
+
     async def move_mouse(self, page: Page, x: float, y: float, target_width: float = 100.0) -> None:
+        if self._human_busy():
+            return
         cx, cy = self.cursor
         dist = math.hypot(x - cx, y - cy)
         if not self.s.human_mouse or dist < 1.5:
@@ -809,7 +981,7 @@ class BrowserManager:
                                     + 0.08 * math.log2(dist / max(4.0, min(target_width, 1200.0)) + 1.0)))
         self.rt.bus.publish({"t": "cursor", "x": x, "y": y, "ms": int(duration * 1000)})
         for i, p in enumerate(pts):
-            if self.rt.killed:
+            if self.rt.killed or self._human_busy():
                 return
             await page.mouse.move(p[0], p[1])
             self.cursor = p
@@ -825,7 +997,7 @@ class BrowserManager:
     async def click_at(self, page: Page, x: float, y: float, button: str = "left", count: int = 1,
                        target_width: float = 100.0) -> None:
         await self.move_mouse(page, x, y, target_width)
-        if self.rt.killed:
+        if self.rt.killed or self._human_busy():
             return
         await asyncio.sleep(random.uniform(0.025, 0.08))   # short settle before the press
         self.rt.bus.publish({"t": "click", "x": x, "y": y, "button": button, "count": count})
@@ -866,6 +1038,7 @@ class BrowserManager:
 
     async def release_all(self) -> None:
         """Release every held button on the active page (STOP / end of takeover / tab switch safety net)."""
+        self._stop_hold_motion()
         held = sorted(self.buttons)
         if not held:
             return
@@ -912,6 +1085,10 @@ class BrowserManager:
     async def viewer_removed(self) -> None:
         self.viewers = max(0, self.viewers - 1)
         if self.viewers == 0:
+            # The last viewer left mid-gesture (backgrounded phone, lost tunnel): release any
+            # button the human was holding so the agent cannot wait forever on a stuck press.
+            if self.human_buttons:
+                await self.release_all()
             await self._stop_cast()
 
     async def _stop_cast(self) -> None:
@@ -962,23 +1139,47 @@ class BrowserManager:
         try:
             if t == "mouse":
                 x, y = float(m["x"]), float(m["y"])
-                self.cursor = (x, y)
                 typ, btn = m.get("type"), m.get("button", "left")
                 if btn not in ("left", "right", "middle"):
                     btn = "left"
                 if typ == "move":
+                    # While a verification hold is active the tiny tremor task owns the
+                    # pointer; ignore the finger's sub-pixel noise so it cannot flatten
+                    # the movement into a perfectly fixed position.
+                    if self._hold_button == btn and self._hold_pos:
+                        if math.hypot(x - self._hold_pos[0], y - self._hold_pos[1]) < 2.5:
+                            return
+                        self._hold_pos = (x, y)
                     await page.mouse.move(x, y)
+                    self.cursor = (x, y)
                 elif typ == "down":
-                    await page.mouse.move(x, y)
+                    if btn in self.buttons:              # a hold that survived pointercancel
+                        self._stop_hold_motion()
+                        await _safe(page.mouse.up(button=btn))
+                        self.buttons.discard(btn)
+                        self.human_buttons.discard(btn)
+                    if btn == "left" and self.rt.verification:
+                        await self._human_approach(page, x, y)
+                        await asyncio.sleep(random.uniform(0.02, 0.07))
+                    else:
+                        await page.mouse.move(x, y)
+                        self.cursor = (x, y)
+                    if self.rt.killed:
+                        return
                     await page.mouse.down(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
                     self.buttons.add(btn)
                     self.human_buttons.add(btn)
+                    self._start_hold_motion(page, x, y, btn)
                     self.rt.publish_state()
                 elif typ == "up":
+                    self._stop_hold_motion()
                     await page.mouse.up(button=btn, click_count=max(1, min(3, int(m.get("count", 1)))))
+                    self.cursor = (x, y)
                     self.buttons.discard(btn)
                     self.human_buttons.discard(btn)
                     self.user_clicks += 1
+                    if self.rt.verification:
+                        self.rt.human_grace(1.5)         # let the challenge finalise before the agent resumes
                     self.rt.publish_state()
                     await asyncio.sleep(0.12)           # let the page move focus before we look at it
                     await self.report_focus(page)

@@ -12,6 +12,12 @@ DRAG_PAGE = b"""<html><body style="margin:0"><div id=box style="width:300px;heig
 <script>const L=[];const box=document.getElementById('box');
 ['mousedown','mouseup','mousemove'].forEach(t=>box.addEventListener(t,e=>{if(t!=='mousemove'||e.buttons)L.push(t+':'+e.button+':'+e.buttons);document.getElementById('log').textContent=L.join(',')}));
 </script></body></html>"""
+HOLD_PAGE = b"""<html><body style="margin:0"><div id=box style="width:100%;height:100vh"></div>
+<script>window.__ev=[];
+['mousedown','mouseup','mousemove'].forEach(t=>document.addEventListener(t,e=>{
+  if(t==='mousemove' && !e.buttons) return;
+  window.__ev.push([t,e.clientX,e.clientY,e.buttons]);
+}));</script></body></html>"""
 CHALLENGE = b"<html><title>Human verification</title><body><h1>Please verify you are human</h1><p>Press and hold the button</p></body></html>"
 PX_CHALLENGE = b"<html><title>It needs a human touch</title><body><h1>It needs a human touch</h1><div id=px-captcha>Loading challenge</div><p>Complete the task and we'll get you right back in.</p></body></html>"
 OK = b"<html><title>fine</title><body><p>all good</p></body></html>"
@@ -49,10 +55,14 @@ async def test_stealth_removes_basic_automation_signals(env, site):
     sig = await page.evaluate("""() => {
         const c = document.createElement('canvas').getContext('webgl');
         const d = c && c.getExtension('WEBGL_debug_renderer_info');
+        const c2 = document.createElement('canvas');
+        const strict = c2.getContext('webgl', {failIfMajorPerformanceCaveat: true});
         return {wd: navigator.webdriver, ua: navigator.userAgent, plugins: navigator.plugins.length,
-            chrome: typeof window.chrome, langs: navigator.languages.length,
+            chrome: typeof window.chrome, runtime: !!(window.chrome && window.chrome.runtime),
+            langs: navigator.languages.length, notif: Notification.permission,
             brands: navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand) : [],
-            gl: d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : ''};
+            gl: d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : '', strictGl: !!strict,
+            screen: [screen.width, screen.height], inner: [innerWidth, innerHeight]};
     }""")
     assert sig["wd"] in (False, None) and "Headless" not in sig["ua"]
     assert sig["plugins"] > 0 and sig["chrome"] == "object" and sig["langs"] >= 1
@@ -61,6 +71,11 @@ async def test_stealth_removes_basic_automation_signals(env, site):
     # that header, which is a server-visible tell.
     assert "Chromium" in sig["brands"] and "Google Chrome" not in sig["brands"]
     assert "SwiftShader" not in sig["gl"]             # headless software renderer hidden
+    # Headless tells that HUMAN/PerimeterX also checks.
+    assert sig["runtime"] is True                    # chrome.runtime exists on a normal Chrome
+    assert sig["notif"] == "default"                 # never asked, not silently denied
+    assert sig["strictGl"] is True                   # failIfMajorPerformanceCaveat must not kill WebGL
+    assert sig["screen"][0] >= sig["inner"][0] and sig["screen"][1] >= sig["inner"][1]
 
 
 async def test_search_falls_back_when_an_engine_shows_a_human_check(home):
@@ -146,6 +161,43 @@ async def test_mouse_down_up_hold_and_release(env):
         rt.set_takeover(False)
         await asyncio.sleep(0.3)
         assert not bm.buttons
+        # The last live-view connection dropping mid-gesture must not leave a button stuck.
+        await bm.user_input({"t": "mouse", "type": "down", "x": 30, "y": 30, "button": "left"})
+        assert "left" in bm.buttons and "left" in bm.human_buttons
+        bm.viewers = 1
+        await bm.viewer_removed()
+        assert not bm.buttons and not bm.human_buttons
+    finally:
+        srv.shutdown()
+
+
+async def test_human_hold_is_not_a_still_or_robotic_pointer(env):
+    """A press & hold must look like a hand: a short approach, a little irregular drift, and no
+    premature release. The agent must also refuse to move the pointer while the human holds."""
+    rt, bm = env
+    rt.allowed_once.add("127.0.0.1")
+    srv = serve(lambda p: HOLD_PAGE)
+    try:
+        await call(rt, "navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/")
+        page = await bm.active_page()
+        bm.verifier.stop()                           # keep the synthetic challenge flag stable
+        rt.verification = {"kind": "px-challenge", "hint": "press and hold", "url": page.url}
+        await bm.user_input({"t": "mouse", "type": "down", "x": 150, "y": 150, "button": "left"})
+        assert "left" in bm.buttons and bm._human_busy()
+        await bm.move_mouse(page, 900, 600)          # agent must not fight the held button
+        assert abs(bm.cursor[0] - 150) <= 8 and abs(bm.cursor[1] - 150) <= 8
+        await asyncio.sleep(1.2)
+        await bm.user_input({"t": "mouse", "type": "up", "x": 150, "y": 150, "button": "left"})
+        assert not bm.buttons and not bm.human_buttons
+        assert rt.human_grace_until > asyncio.get_running_loop().time() - 0.1
+        ev = await page.evaluate("() => window.__ev")
+        names = [e[0] for e in ev]
+        assert names[0] == "mousedown"
+        assert names.count("mouseup") == 1 and names[-1] == "mouseup"   # released exactly once, by the human
+        moves = [(round(e[1], 1), round(e[2], 1)) for e in ev if e[0] == "mousemove" and e[3] == 1]
+        assert len(moves) >= 2                        # the hold generated live movement
+        assert len(set(moves)) >= 2                   # ...but not a frozen pointer
+        assert all(abs(x - 150) <= 8 and abs(y - 150) <= 8 for x, y in moves)   # stays on the button
     finally:
         srv.shutdown()
 

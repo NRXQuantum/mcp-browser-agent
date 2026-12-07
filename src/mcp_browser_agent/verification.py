@@ -30,7 +30,7 @@ DETECT_JS = r"""() => {
   if (document.querySelector('#px-captcha') || title.includes('it needs a human touch') ||
       href.includes('px-captcha') ||
       [...document.querySelectorAll('iframe')].some(f => /captcha\.px-cdn\.net|perimeterx\.net/i.test(f.src || '')))
-    return {kind: 'px-challenge', hint: 'HUMAN/PerimeterX check: press and hold the button until it fills.'};
+    return {kind: 'px-challenge', hint: 'HUMAN/PerimeterX check: press and hold the button until it finishes (often 8-10 seconds).'};
   if (href.includes('__cf_chl') || title === 'just a moment...' || title === 'attention required! | cloudflare' ||
       text.includes('checking if the site connection is secure') || text.includes('verify you are human by completing'))
     return {kind: 'cloudflare-challenge', hint: 'A Cloudflare check is waiting. Complete it, then it continues.'};
@@ -45,7 +45,10 @@ DETECT_JS = r"""() => {
     if (s.includes('challenges.cloudflare.com') && visible(f, 100, 50)) return {kind: 'turnstile', hint: 'Complete the Cloudflare check.'};
     if ((s.includes('arkoselabs.com') || s.includes('funcaptcha')) && visible(f, 100, 100)) return {kind: 'arkose', hint: 'Solve the puzzle.'};
   }
-  if (text.length < 2500 && (text.includes('press & hold') || text.includes('press and hold') || text.includes('are you a robot') ||
+  const wantsHold = text.length < 2500 && (text.includes('press & hold') || text.includes('press and hold'));
+  if (wantsHold)
+    return {kind: 'human-check', hint: 'Press and hold the button until it finishes (often 8-10 seconds).'};
+  if (text.length < 2500 && (text.includes('are you a robot') ||
       text.includes("i'm not a robot") || text.includes('verify you are human') || text.includes('confirm you are human') ||
       text.includes('unusual traffic from your computer') || text.includes('it needs a human touch') ||
       title.includes('captcha') || title.includes('are you a human') ||
