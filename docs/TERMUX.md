@@ -255,6 +255,12 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   install (`bash ~/mcp-browser-agent/scripts/termux-install.sh` or re-run the
   installer); if a stale profile still misbehaves, start once with
   `--fresh-profile`.
+* **Recording is slow or `record_video` says ffmpeg is missing** — screen
+  capture on a phone runs at roughly 6-9 fps. For MP4/WebM install the
+  encoder once with `pkg install ffmpeg`; without it the tools fall back to
+  GIF (`pip install Pillow`) or a JPEG frame folder. Keep clips short
+  (5-15 s), lower `fps` (3-5) and use `scale_width=640` when encoding feels
+  slow. Recording has no audio and is capped at 120 s / 300 frames.
 * **Playwright cannot find `node`** — `pkg install nodejs`, then re-run
   the installer; `PLAYWRIGHT_NODEJS_PATH` is set in `~/.bashrc`.
 * **`pydantic_core` import error after `pkg upgrade python`** — the

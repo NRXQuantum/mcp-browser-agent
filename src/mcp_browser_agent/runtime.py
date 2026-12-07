@@ -97,6 +97,7 @@ class Runtime:
                 "paused": self.paused, "takeover": self.takeover,
                 "human_active": self.human_active, "shared": not self.takeover,
                 "verification": self.verification,
+                "recording": bool(getattr(b, "recording", None)) if b is not None else False,
                 "human_verification": self.human_verification_enabled,
                 "addons": [n for n in ("external-access", "full-control", "cloudflare-tunnel") if self.addons.installed(n)],
                 "buttons": sorted(b.buttons) if b is not None and hasattr(b, "buttons") else []}

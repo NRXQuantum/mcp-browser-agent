@@ -19,6 +19,8 @@ Optional extras
 - Pillow - MIT-CMU (HPND) - Copyright (c) Jeffrey A. Clark and contributors   https://github.com/python-pillow/Pillow
 - pytesseract - Apache-2.0 - Copyright (c) Samuel Hoffstaetter   https://github.com/madmaze/pytesseract
   (requires the separate Tesseract OCR binary, Apache-2.0, https://github.com/tesseract-ocr/tesseract)
+- FFmpeg - LGPL-2.1-or-later or GPL depending on the build - Copyright (c) the FFmpeg developers
+  https://ffmpeg.org   (optional system binary used for MP4/WebM screen-recording encoding; not bundled)
 
 Development only
 - pytest (MIT), pytest-asyncio (Apache-2.0), httpx (BSD-3-Clause), ruff (MIT)

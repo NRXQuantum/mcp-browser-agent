@@ -393,6 +393,7 @@ class BrowserManager:
         self._tmp_profile: str | None = None
         self.user_keys = 0
         self.user_clicks = 0
+        self.recording = None                   # active screen recording (tools/media.py), or None
         self.buttons: set[str] = set()          # mouse buttons currently held down (agent or user)
         self.human_buttons: set[str] = set()    # subset held by the human (keeps the agent waiting)
         self._hold_task: asyncio.Task | None = None
@@ -527,6 +528,12 @@ class BrowserManager:
     async def stop(self) -> None:
         self._closing = True
         self.verifier.stop()
+        if self.recording is not None:
+            try:
+                self.recording.stop()
+                await self.recording.cancel()
+            except Exception:
+                pass
         try:
             if self.context and self._owns_context:
                 await self.context.close()

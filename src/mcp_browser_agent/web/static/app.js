@@ -70,6 +70,7 @@ function handle(ev) {
     case "mouse_state": S.buttons = ev.buttons; if (!(ev.buttons || []).length) stopHoldClock(); renderHold(); break;
     case "focus": onFocus(ev); break;
     case "verification": onVerification(ev); break;
+    case "recording": S.recording = !!ev.active; setStatus(); break;
     case "tunnel": S.tunnel = ev; if (tab === "add-ons") renderPanel(); break;
     default: addFeed(ev);
   }
@@ -100,6 +101,7 @@ function setStatus() {
   else if (S.takeover) { t = "YOU have control"; cls = "badge warn"; }
   else if (S.paused) { t = "paused"; cls = "badge warn"; }
   else if (S.human_active > 0) { t = "you are interacting"; cls = "badge"; }
+  if (S.recording) t += " · ● REC";
   b.textContent = t; b.className = cls;
 }
 
