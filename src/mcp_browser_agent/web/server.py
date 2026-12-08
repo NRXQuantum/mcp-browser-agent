@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import collections
 import hmac
+import io
 import json
 import secrets
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -20,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from .. import __version__
+from .. import __version__, files
 from ..addons import KNOWN
 from ..runtime import Runtime
 
@@ -388,6 +390,114 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
+    # -- human file uploads ------------------------------------------------------------------
+    def uploads_public() -> dict:
+        s = rt.settings
+        items, used = [], 0
+        if s.uploads_dir.is_dir():
+            for p in sorted(s.uploads_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                if not p.is_file() or p.name.startswith("."):
+                    continue
+                m = files.upload_meta(p)
+                m["mtime"] = int(p.stat().st_mtime)
+                used += m["size"]
+                items.append(m)
+        return {"uploads": items, "used": used,
+                "max_mb": s.max_upload_mb, "quota_mb": s.uploads_quota_mb}
+
+    def audit_upload(event: str, name: str, **kw) -> None:
+        try:
+            rt.audit.write(event, name=name, by="live_view", **kw)
+        except Exception:
+            pass
+        rt.bus.publish({"t": "uploads", "action": event})
+
+    async def uploads_api(request: Request):
+        if not authed(request):
+            return deny()
+        if request.method == "GET":
+            return JSONResponse(uploads_public())
+        s = rt.settings
+        limit = max(1, int(s.max_upload_mb)) * 1024 * 1024
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        if declared > limit:
+            return JSONResponse({"error": f"file is larger than {s.max_upload_mb} MB"}, status_code=413)
+        name = unquote(request.headers.get("x-file-name") or "")
+        if not name:
+            return JSONResponse({"error": "missing X-File-Name"}, status_code=400)
+        body = bytearray()
+        try:
+            async for chunk in request.stream():
+                body += chunk
+                if len(body) > limit:
+                    return JSONResponse({"error": f"file is larger than {s.max_upload_mb} MB"}, status_code=413)
+        except Exception:
+            return JSONResponse({"error": "upload interrupted"}, status_code=400)
+        if not body:
+            return JSONResponse({"error": "empty file"}, status_code=400)
+        try:
+            kind, mime = files.sniff_upload(name, bytes(body[:4096]))
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=415)
+        if kind == "image":
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(body)) as im:   # header only; no pixels are decoded
+                    if im.width * im.height > 50_000_000:
+                        return JSONResponse({"error": "image is too large (more than 50 megapixels)"}, status_code=415)
+            except ImportError:
+                pass
+            except Exception:
+                return JSONResponse({"error": "corrupt or unsupported image header"}, status_code=415)
+        quota = max(1, int(s.uploads_quota_mb)) * 1024 * 1024
+        used = sum(p.stat().st_size for p in s.uploads_dir.iterdir() if p.is_file()) if s.uploads_dir.is_dir() else 0
+        if used + len(body) > quota:
+            return JSONResponse({"error": f"uploads quota is full ({s.uploads_quota_mb} MB); delete some files first"},
+                                status_code=413)
+        safe = files.safe_filename(name, "upload")
+        dest = files.unique_path(s.uploads_dir, safe)
+        try:
+            files.write_private(dest, bytes(body))
+        except FileExistsError:
+            return JSONResponse({"error": "a file with that name already exists"}, status_code=409)
+        rt.audit.write("upload_received", name=dest.name, size=len(body), kind=kind, by="live_view")
+        rt.bus.publish({"t": "uploads", "action": "added", "name": dest.name})
+        meta = files.upload_meta(dest)
+        return JSONResponse({"ok": True, "upload": meta})
+
+    async def upload_delete(request: Request):
+        if not authed(request):
+            return deny()
+        try:
+            d = await body_json(request)
+            name = str(d.get("name", ""))
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+        p = (rt.settings.uploads_dir / files.safe_filename(name, "")).resolve()
+        if not files.inside(rt.settings.uploads_dir, p) or not p.is_file():
+            return JSONResponse({"error": "no such upload"}, status_code=404)
+        p.unlink()
+        audit_upload("upload_deleted", p.name)
+        return JSONResponse({"ok": True})
+
+    async def upload_raw(request: Request):
+        if not authed(request):
+            return deny()
+        name = request.path_params.get("name", "")
+        p = (rt.settings.uploads_dir / files.safe_filename(name, "")).resolve()
+        if not files.inside(rt.settings.uploads_dir, p) or not p.is_file():
+            return Response("not found", status_code=404)
+        meta = files.upload_meta(p)
+        if meta["kind"] != "image":
+            return Response("not found", status_code=404)
+        return Response(p.read_bytes(), media_type=meta["mime"],
+                        headers={"Content-Disposition": f'inline; filename="{p.name}"',
+                                 "X-Content-Type-Options": "nosniff",
+                                 "Cache-Control": "private, max-age=120"})
+
     async def ws(sock: WebSocket):
         sid = sock.cookies.get(COOKIE)
         if not auth.valid(sid):          # Host/Origin were already enforced by Guard
@@ -441,6 +551,9 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
         Route("/api/tools", tools, methods=["POST"]), Route("/api/plugins", plugins, methods=["POST"]),
         Route("/api/domains", domains, methods=["POST"]), Route("/api/addons", addons_api, methods=["POST"]),
         Route("/api/tunnel", tunnel_api, methods=["POST"]), Route("/api/settings", settings_api, methods=["POST"]),
+        Route("/api/uploads", uploads_api, methods=["GET", "POST"]),
+        Route("/api/uploads/delete", upload_delete, methods=["POST"]),
+        Route("/api/uploads/raw/{name}", upload_raw),
         WebSocketRoute("/ws", ws),
     ]
     app = Starlette(routes=routes)

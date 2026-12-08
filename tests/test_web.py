@@ -8,7 +8,7 @@ import uvicorn
 import websockets
 from playwright.async_api import async_playwright
 
-from conftest import browser_launch_kwargs, call, decide, make_runtime
+from conftest import PNG, browser_launch_kwargs, call, decide, make_runtime
 from mcp_browser_agent.web.server import Auth, create_app
 
 TOKEN = "test-token-0123456789"
@@ -154,6 +154,42 @@ async def test_approval_via_api_and_kill_switch(live, site):
         assert (await c.post("/api/control", json={"action": "stop"}, headers=h)).status_code == 200
         assert rt.killed
         assert (await c.get("/api/state")).json()["killed"] is True
+
+
+async def test_uploads_api_auth_types_limits_and_delete(live):
+    rt = live.rt
+    up = {"Origin": live.origin, "X-File-Name": "pic.png", "Content-Type": "image/png"}
+    async with live.client() as c:
+        assert (await c.post("/api/uploads", content=PNG, headers=up)).status_code == 401
+        await live.login(c)
+        r = await c.post("/api/uploads", content=PNG, headers=up)
+        assert r.status_code == 200, r.text
+        meta = r.json()["upload"]
+        assert meta["kind"] == "image" and meta["width"] == 1 and meta["name"] == "pic.png"
+        st = (await c.get("/api/uploads")).json()
+        assert st["uploads"][0]["name"] == "pic.png" and st["max_mb"] >= 1 and st["used"] == len(PNG)
+        raw = await c.get("/api/uploads/raw/pic.png")
+        assert raw.status_code == 200 and raw.content == PNG and raw.headers["content-type"].startswith("image/png")
+        # active content and extension/content mismatches are refused
+        for name, body in (("evil.html", b"<html>hi</html>"), ("script.png", b"<script>alert(1)</script>"),
+                           ("fake.mp4", PNG)):
+            r = await c.post("/api/uploads", content=body, headers={**up, "X-File-Name": name})
+            assert r.status_code == 415, name
+        # traversal is flattened into the uploads dir, never escaped
+        r = await c.post("/api/uploads", content=PNG, headers={**up, "X-File-Name": "..%2F..%2Fescape.png"})
+        assert r.status_code == 200 and r.json()["upload"]["name"] == "escape.png"
+        assert not (rt.settings.uploads_dir.parent / "escape.png").exists()
+        assert (rt.settings.uploads_dir / "escape.png").is_file()
+        # per-file limit is enforced before parsing
+        rt.settings.max_upload_mb = 1
+        r = await c.post("/api/uploads", content=PNG + b"0" * (2 * 1024 * 1024), headers=up)
+        assert r.status_code == 413
+        rt.settings.max_upload_mb = 25
+        # the human can delete; the file and its preview disappear, bad names are rejected
+        assert (await c.post("/api/uploads/delete", json={"name": "pic.png"}, headers={"Origin": live.origin})).status_code == 200
+        assert (await c.get("/api/uploads/raw/pic.png")).status_code == 404
+        assert (await c.post("/api/uploads/delete", json={"name": "../state.json"},
+                             headers={"Origin": live.origin})).status_code == 404
 
 
 async def test_plugin_approval_needs_matching_hash(live):

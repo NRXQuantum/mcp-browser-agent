@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import call, decide, make_runtime
+from conftest import PNG, call, decide, make_runtime
 from mcp_browser_agent.runtime import ToolError
 
 
@@ -228,6 +228,32 @@ async def test_upload_only_from_sandbox_dir(trusted_env, site):
     (rt.settings.uploads_dir / "evil.exe").write_bytes(b"MZ")
     with pytest.raises(ToolError):
         await call(rt, "upload_file", ref="1", filename="evil.exe")
+
+
+async def test_upload_file_finds_input_from_label_and_drops_on_a_zone(trusted_env, site):
+    rt, bm = trusted_env
+    rt.registry.enable("forms")
+    await call(rt, "navigate", url=site + "/upload")
+    await call(rt, "snapshot")
+    page = await bm.active_page()
+    (rt.settings.uploads_dir / "photo.png").write_bytes(PNG)
+    listed = await call(rt, "list_uploads")
+    assert "photo.png" in listed and "image" in listed
+    pick = await page.get_attribute("#pick", "data-mba-ref")
+    msg = await call(rt, "upload_file", ref=pick, filename="photo.png")
+    assert "Attached photo.png" in msg
+    assert (await page.text_content("#dropout")) == "picked:photo.png"
+    # no ref at all: falls back to the page's first file input
+    await page.evaluate("document.getElementById('file').value=''")
+    assert "Attached" in await call(rt, "upload_file", filename="photo.png")
+    assert (await page.evaluate("document.getElementById('file').files[0].name")) == "photo.png"
+    # a real drag-and-drop sequence for "drop your image here" elements
+    drop = await page.get_attribute("#drop", "data-mba-ref")
+    msg = await call(rt, "upload_file", filename="photo.png", ref=drop, drop=True)
+    assert "Dropped photo.png" in msg
+    assert (await page.text_content("#dropout")) == "dropped:photo.png"
+    with pytest.raises(ToolError, match="needs ref"):
+        await call(rt, "upload_file", filename="photo.png", drop=True)
 
 
 async def test_cookie_values_hidden_and_export_private(trusted_env, site):

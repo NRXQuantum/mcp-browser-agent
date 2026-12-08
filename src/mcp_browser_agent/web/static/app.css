@@ -104,6 +104,11 @@ aside{width:400px;max-width:44vw;border-left:1px solid var(--line);display:flex;
 .row{border-bottom:1px solid var(--line);padding:7px 0;font-size:12.5px;overflow-wrap:anywhere}
 .risk-low{color:var(--ok)}.risk-medium{color:var(--warn)}.risk-high,.risk-critical{color:var(--bad)}
 .card.item{box-shadow:none;background:var(--panel2)}
+.upload{display:flex;align-items:center;gap:10px}
+.upload .grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.thumb{width:54px;height:42px;object-fit:cover;border-radius:7px;background:var(--panel);border:1px solid var(--line);flex:none}
+.thumb.file{display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--mut);text-transform:uppercase}
+#stage.dragover{outline:2px dashed var(--acc);outline-offset:-8px}
 .card.attention{border-color:var(--warn)}
 .card pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;font-size:11.5px}
 .card .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}

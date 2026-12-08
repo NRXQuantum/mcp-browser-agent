@@ -76,6 +76,8 @@ class Settings:
     tools_default_on: bool = True        # every built-in tool is available; opt out per tool/group in the live view
     plugins_dir: str | None = None
     max_download_mb: int = 100
+    max_upload_mb: int = 25              # one file uploaded by the human through the live view
+    uploads_quota_mb: int = 200          # total size of the uploads dir
     allow_risky_downloads: bool = False  # still blocks executables unless true
     max_output_chars: int = 20000
     # --- paths ---------------------------------------------------------------------------
@@ -136,7 +138,7 @@ _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_do
           "use_existing_context", "human_verification", "tunnel", "tunnel_live", "persist_token", "search_fallback",
           "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
-         "max_download_mb", "max_output_chars"}
+         "max_download_mb", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
 
 
 def _coerce(name: str, v: Any) -> Any:

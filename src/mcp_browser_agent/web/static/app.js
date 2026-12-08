@@ -29,6 +29,63 @@ const post = async (path, body) => {
   if (!r.ok) toast(j.error || r.statusText, "error"); return j;
 };
 
+// ---------- human uploads (live view -> sandbox uploads dir) ----------
+const UPLOAD_ACCEPT = "image/*,video/*,audio/*,.pdf,.txt,.csv,.md,.json";
+const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+function putFile(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/uploads");
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name || "paste.png"));
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    xhr.onload = () => {
+      let j = {}; try { j = JSON.parse(xhr.responseText); } catch { /* empty */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(j);
+      else reject(new Error(j.error || ("HTTP " + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error("network error"));
+    xhr.send(file);
+  });
+}
+async function uploadFiles(files) {
+  const list = [...(files || [])];
+  if (!list.length || $("app").classList.contains("hidden")) return;
+  let ok = 0;
+  for (const f of list) {
+    toast("Uploading " + (f.name || "file") + "…", "", 3000);
+    try {
+      const j = await putFile(f);
+      if (j && j.ok) { ok++; toast((j.upload?.name || f.name) + " added to Files", "ok", 2200); }
+      else throw new Error((j && j.error) || "upload failed");
+    } catch (e) { toast((f.name || "file") + ": " + e.message, "error", 6000); }
+  }
+  if (ok && tab === "files") renderPanel(); else if (ok) toast("Open the Files tab to see it; ask the agent to use it.", "ok", 3000);
+}
+function bindDrop(node) {
+  if (!node) return;
+  node.addEventListener("dragover", (e) => {
+    if (![...((e.dataTransfer && e.dataTransfer.types) || [])].includes("Files")) return;
+    e.preventDefault(); node.classList.add("dragover");
+  });
+  node.addEventListener("dragleave", () => node.classList.remove("dragover"));
+  node.addEventListener("drop", (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault(); node.classList.remove("dragover");
+    uploadFiles(e.dataTransfer.files);
+  });
+}
+bindDrop($("stage"));
+bindDrop($("panel"));
+window.addEventListener("paste", (e) => {
+  const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+  if (files.length) { e.preventDefault(); uploadFiles(files); }
+});
+async function deleteUpload(name) {
+  if (!confirm("Delete " + name + " from the uploads folder?")) return;
+  const j = await post("/api/uploads/delete", { name });
+  if (j.ok) { toast("Deleted " + name, "ok", 2000); if (tab === "files") renderPanel(); }
+}
+
 async function boot() {
   const frag = new URLSearchParams(location.hash.slice(1));
   if (frag.get("token")) {                      // token travels in the URL fragment: never sent to a server, never logged
@@ -71,6 +128,7 @@ function handle(ev) {
     case "focus": onFocus(ev); break;
     case "verification": onVerification(ev); break;
     case "recording": S.recording = !!ev.active; setStatus(); break;
+    case "uploads": if (tab === "files") renderPanel(); break;
     case "tunnel": S.tunnel = ev; if (tab === "add-ons") renderPanel(); break;
     default: addFeed(ev);
   }
@@ -134,7 +192,7 @@ function render() {
 function setChip(id, ic, label, on) { $(id).replaceChildren(icon(ic), label); $(id).setAttribute("aria-pressed", on ? "true" : "false"); }
 function renderHold() { $("holdBadge").classList.toggle("hidden", !(S.buttons || []).length); $("holdBadge").textContent = "Button held: " + (S.buttons || []).join(", "); $("btnRelease").classList.toggle("hidden", !(S.buttons || []).length); }
 function renderTabs() { const t = $("tabs"); t.replaceChildren(...(S.tabs || []).map(x => el("span", { class: x.active ? "active" : "" }, `${x.index}: ${x.url}`))); }
-const NAV = ["activity", "approvals", "tools", "domains", "plugins", "add-ons", "settings", "audit"];
+const NAV = ["activity", "approvals", "files", "tools", "domains", "plugins", "add-ons", "settings", "audit"];
 function renderNav() {
   const n = $("navtabs");
   n.replaceChildren(...NAV.map(k => el("button", { class: tab === k ? "on" : "", role: "tab", onclick: () => { tab = k; renderNav(); renderPanel(); } },
@@ -189,6 +247,27 @@ async function renderPanel() {
   else if (tab === "approvals") {
     const a = S.approvals || [];
     p.replaceChildren(...(a.length ? a.map(card) : [el("div", { class: "mut" }, "No pending approvals.")]));
+  } else if (tab === "files") {
+    let data = { uploads: [] };
+    try { const r = await fetch("/api/uploads", { credentials: "same-origin" }); if (r.ok) data = await r.json(); } catch { /* offline */ }
+    const picker = el("input", { type: "file", multiple: "", accept: UPLOAD_ACCEPT, class: "hidden",
+      onchange: async (e) => { await uploadFiles(e.target.files); e.target.value = ""; } });
+    const rows = (data.uploads || []).map((u) => {
+      const thumb = u.kind === "image"
+        ? el("img", { class: "thumb", src: "/api/uploads/raw/" + encodeURIComponent(u.name), alt: "" })
+        : el("span", { class: "thumb file" }, u.kind);
+      const dims = u.width ? " · " + u.width + "×" + u.height : "";
+      const bad = u.kind === "blocked" ? " · blocked" : "";
+      return el("div", { class: "card item upload" }, thumb,
+        el("div", { class: "grow" }, el("b", {}, u.name),
+          el("div", { class: "mut" }, fmtSize(u.size) + " · " + u.kind + dims + bad)),
+        el("button", { onclick: () => deleteUpload(u.name) }, "Delete"));
+    });
+    p.replaceChildren(
+      el("div", { class: "btns" }, el("button", { class: "primary", onclick: () => picker.click() }, "Choose files"), picker),
+      el("div", { class: "mut" }, "Pick a file, paste it (Ctrl+V) or drag it anywhere in the live view. Images, video, audio, PDF or text. The agent can then attach it with upload_file."),
+      el("div", { class: "mut" }, `Used ${fmtSize(data.used || 0)} of ${data.quota_mb || 0} MB · max ${data.max_mb || 0} MB per file`),
+      ...(rows.length ? rows : [el("div", { class: "mut" }, "No uploads yet.")]));
   } else if (tab === "tools") {
     const rows = []; let last = "";
     for (const t of S.tools || []) {

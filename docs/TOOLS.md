@@ -88,11 +88,12 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 |---|---|---|---|---|
 | `clear_field` — Clear an input. | low | `forms.write` | `ref: str` | Clears one input. |
 | `fill_form` — Fill several fields at once: {ref: value}. Refs come from snapshot. | medium | `forms.write` | `fields: dict` | Password/payment/file fields are refused here (use type_secret / upload_file, which have their own approvals). |
+| `list_uploads` — Files the human uploaded through the live view (name, kind, size, image dimensions). | low | `files.read` | - | Lists only the sandbox uploads directory; never reads arbitrary device paths. |
 | `select_option` — Choose a <select> option by value or visible label. | low | `forms.write` | `ref: str`, `value: str`?, `label: str`? | Selects an option in a <select>. |
 | `set_checkbox` — Check or uncheck a checkbox/radio. | low | `forms.write` | `ref: str`, `checked: bool`? | Toggles a checkbox/radio. |
 | `submit_form` — Submit the form containing the element `ref`. | high | `forms.submit` | `ref: str` | Submits a form (may send data to a third party). Approval in SAFE mode. |
 | `type_secret` — Type the value of env var MBA_SECRET_<name> into a field (password-manager hook). | critical | `credentials.use` | `ref: str`, `env_var: str`, `submit: bool`? | Types a secret read from an env var named MBA_SECRET_*. The model never sees the value; it is masked in logs and live view. Approval in SAFE mode. |
-| `upload_file` — Attach a file from the sandbox uploads directory to a file input. | critical | `files.upload` | `ref: str`, `filename: str` | Uploads ONLY files from the sandbox uploads dir (never arbitrary paths, so the agent cannot read the user's files). Executables blocked. Approval in SAFE mode. |
+| `upload_file` — Attach a file from the live-view uploads folder to a file input, or drop it on an element. | critical | `files.upload` | `filename: str`, `ref: str`?, `selector: str`?, `drop: bool`? | Uploads ONLY files from the sandbox uploads dir (never arbitrary paths, so the agent cannot read the user's files). Images/video/audio/PDF/text only; executables blocked. Approval in SAFE mode. |
 
 ## interaction  (enabled by default; can be disabled)
 

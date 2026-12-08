@@ -28,6 +28,8 @@ enabled_tools: []        # extra tools/groups to force-enable (all built-in tool
 tools_default_on: true   # false = only core + enabled_tools are loaded (old opt-in behaviour)
 approval_timeout: 120    # seconds before an unanswered approval is DENIED
 max_download_mb: 100
+max_upload_mb: 25        # per-file limit for files the human adds in the live view
+uploads_quota_mb: 200    # total uploads folder size; old files must be deleted in the Files tab
 # Add-ons are separate, human-installed capability switches (see docs/ADDONS.md):
 addons: []               # e.g. [external-access, full-control, cloudflare-tunnel]
 tunnel: false            # start the MCP Cloudflare quick tunnel with the server (needs cloudflare-tunnel)

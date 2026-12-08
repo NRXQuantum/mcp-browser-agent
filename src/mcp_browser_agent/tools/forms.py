@@ -58,19 +58,141 @@ async def submit_form(ctx, ref: str) -> str:
     return f"Submitted. Now at {page.url}"
 
 
-@tool(group="forms", scope="files.upload", risk="critical",
-      security="Uploads ONLY files from the sandbox uploads dir (never arbitrary paths, so the agent cannot read the user's files). Executables blocked. Approval in SAFE mode.")
-async def upload_file(ctx, ref: str, filename: str) -> str:
-    """Attach a file from the sandbox uploads directory to a file input."""
+FIND_INPUT_IN = """root => {
+  if (!root) return null;
+  if (root.matches && root.matches('input[type=file]')) return root;
+  let el = root.querySelector && root.querySelector('input[type=file]');
+  if (el) return el;
+  const lab = root.closest && root.closest('label');
+  if (lab) {
+    if (lab.control && lab.control.matches('input[type=file]')) return lab.control;
+    el = lab.querySelector('input[type=file]');
+    if (el) return el;
+  }
+  const form = root.closest && root.closest('form');
+  if (form) {
+    el = form.querySelector('input[type=file]');
+    if (el) return el;
+  }
+  return null;
+}"""
+
+FIRST_INPUT = """() => {
+  const all = [...document.querySelectorAll('input[type=file]')];
+  return all.find(x => x.offsetParent !== null) || all[0] || null;
+}"""
+
+
+async def _find_file_input(ctx, page, ref: str, selector: str):
+    """A file input inside the referenced element/label/form, or the page's first one."""
+    if selector:
+        loc = page.locator(selector).first
+        try:
+            await loc.wait_for(state="attached", timeout=5000)
+        except Exception:
+            raise ToolError("selector not found; check it and retry") from None
+        handle = await loc.element_handle()
+        if handle is None:
+            return None
+        found = await handle.evaluate_handle(FIND_INPUT_IN)
+        return found.as_element()
+    if ref:
+        loc = await ctx.browser.locator(page, ref=ref)
+        handle = await loc.element_handle()
+        if handle is None:
+            return None
+        found = await handle.evaluate_handle(FIND_INPUT_IN)
+        return found.as_element()
+    found = await page.evaluate_handle(FIRST_INPUT)
+    return found.as_element()
+
+
+async def _drop_file(ctx, page, path, ref: str, selector: str) -> str:
+    """Send a real drag-enter/drag-over/drop sequence with the file onto an element."""
+    if ref:
+        loc = await ctx.browser.locator(page, ref=ref)
+        where = f"ref {ref}"
+    elif selector:
+        loc = page.locator(selector).first
+        try:
+            await loc.wait_for(state="attached", timeout=5000)
+        except Exception:
+            raise ToolError("selector not found; check it and retry") from None
+        where = selector
+    else:
+        raise ToolError("drop=True needs ref (from snapshot) or selector to know where to drop the file")
+    box = await loc.bounding_box()
+    if not box:
+        raise ToolError("that element has no visible area to drop onto")
+    vp = page.viewport_size or {"width": ctx.settings.viewport_width, "height": ctx.settings.viewport_height}
+    x = min(max(2.0, box["x"] + box["width"] / 2), float(vp["width"]) - 2)
+    y = min(max(2.0, box["y"] + box["height"] / 2), float(vp["height"]) - 2)
+    cdp = await ctx.browser.context.new_cdp_session(page)
+    try:
+        data = {"items": [], "files": [str(path)], "dragOperationsMask": 1}
+        for kind in ("dragEnter", "dragOver", "drop"):
+            await cdp.send("Input.dispatchDragEvent", {"type": kind, "x": x, "y": y, "data": data})
+    finally:
+        try:
+            await cdp.detach()
+        except Exception:
+            pass
+    await page.wait_for_timeout(300)
+    return where
+
+
+@tool(group="forms", scope="files.read", security="Lists only the sandbox uploads directory; never reads arbitrary device paths.")
+async def list_uploads(ctx) -> str:
+    """Files the human uploaded through the live view (name, kind, size, image dimensions).
+
+    Use a name from this list with upload_file. If it is empty, ask the user to add the image/video
+    in the live view's Files tab (they can pick, paste or drag it there)."""
+    from .. import files
+    vd = ctx.settings.uploads_dir
+    rows = []
+    for p in sorted(vd.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True) if vd.is_dir() else []:
+        if not p.is_file() or p.name.startswith("."):
+            continue
+        m = files.upload_meta(p)
+        extra = ""
+        if m.get("width"):
+            extra = f" | {m['width']}x{m['height']}"
+        if m["kind"] == "blocked":
+            extra += f" | NOT USABLE: {m['mime']}"
+        rows.append(f"{m['name']} | {m['kind']} | {m['size'] // 1024} KB{extra}")
+    return "\n".join(rows) or "(no uploads yet — ask the user to add a file in the live view > Files)"
+
+
+@tool(group="forms", scope="files.upload", risk="critical", timeout=120,
+      security="Uploads ONLY files from the sandbox uploads dir (never arbitrary paths, so the agent cannot read the user's files). "
+               "Images/video/audio/PDF/text only; executables blocked. Approval in SAFE mode.")
+async def upload_file(ctx, filename: str, ref: str = "", selector: str = "", drop: bool = False) -> str:
+    """Attach a file from the live-view uploads folder to a file input, or drop it on an element.
+
+    `filename` comes from list_uploads. `ref` (snapshot) or `selector` can point at a button, label,
+    form or drop area; the file input inside it is found automatically. With no ref, the page's first
+    file input is used. If the target has no file input, pass `drop=True` to send a real drag-and-drop
+    (works for "drop your image here" boxes)."""
     from .. import files
     p = sandbox_file(ctx.settings.uploads_dir, filename)
-    blocked, why = files.classify(p.name, p.read_bytes()[:16], ctx.settings.allow_risky_downloads)
-    if blocked:
-        raise ToolError(f"upload blocked: {why}")
+    if p.stat().st_size > max(1, int(ctx.settings.max_upload_mb)) * 1024 * 1024:
+        raise ToolError(f"file is larger than {ctx.settings.max_upload_mb} MB")
+    try:
+        kind, _mime = files.sniff_upload(p.name, p.read_bytes()[:4096])
+    except ValueError as e:
+        raise ToolError(f"upload blocked: {e}") from None
     page = await ctx.page()
-    loc = await ctx.browser.locator(page, ref=ref)
-    await loc.set_input_files(str(p))
-    return f"Attached {p.name} ({p.stat().st_size} bytes)."
+    target = f"ref {ref}" if ref else (selector or "the first file input")
+    if not drop:
+        inp = await _find_file_input(ctx, page, ref, selector)
+        if inp is not None:
+            await inp.set_input_files(str(p))
+            return f"Attached {p.name} ({kind}, {p.stat().st_size} bytes) to {target}."
+        if not (ref or selector):
+            raise ToolError("no file input on this page; pass ref/selector with drop=True for a drag-and-drop area")
+        drop = True
+    where = await _drop_file(ctx, page, p, ref, selector)
+    return f"Dropped {p.name} ({kind}, {p.stat().st_size} bytes) onto {where}."
 
 
 @tool(group="forms", scope="credentials.use", risk="critical",

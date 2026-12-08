@@ -6,7 +6,7 @@ import pytest
 from mcp_browser_agent import audit, sanitize
 from mcp_browser_agent.browser import human_mouse_path
 from mcp_browser_agent.config import Settings, load_settings
-from mcp_browser_agent.files import classify, safe_filename
+from mcp_browser_agent.files import classify, safe_filename, sniff_upload
 from mcp_browser_agent.plugins import tool
 from mcp_browser_agent.urlguard import Blocked, UrlGuard, is_sensitive_host, match_domain
 
@@ -126,6 +126,31 @@ def test_download_magic_and_names():
     assert classify("report.pdf", b"MZ\x90")[0] and classify("r.txt", b"\x7fELF")[0] and classify("r.txt", b"#!/bin/sh")[0]
     assert classify("a.zip")[1] and safe_filename("../../etc/passwd") == "passwd" and safe_filename("..") == "download"
     assert "/" not in safe_filename("a/b\\c.txt")
+
+
+def test_upload_sniffing_accepts_real_media_and_rejects_active_or_mismatched_content():
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+    jpg = b"\xff\xd8\xff\xe0" + b"0" * 16
+    mp4 = b"\x00\x00\x00\x18ftypmp42" + b"0" * 16
+    pdf = b"%PDF-1.7\n" + b"0" * 16
+    assert sniff_upload("pic.png", png) == ("image", "image/png")
+    assert sniff_upload("PIC.JPG", jpg) == ("image", "image/jpeg")
+    assert sniff_upload("clip.mp4", mp4) == ("video", "video/mp4")
+    assert sniff_upload("doc.pdf", pdf) == ("pdf", "application/pdf")
+    assert sniff_upload("note.txt", b"hello world\n") == ("text", "text/plain")
+    for name, head in (("page.html", b"<html>hi</html>"), ("pic.svg", b"<svg/>"),
+                       ("tool.exe", b"MZ\x90"), ("run.sh", b"#!/bin/sh")):
+        with pytest.raises(ValueError):
+            sniff_upload(name, head)
+    # content and extension must agree, and binary junk is never called text
+    with pytest.raises(ValueError):
+        sniff_upload("fake.png", mp4)
+    with pytest.raises(ValueError):
+        sniff_upload("fake.mp4", png)
+    with pytest.raises(ValueError):
+        sniff_upload("note.txt", b"hello\x00world")
+    with pytest.raises(ValueError):
+        sniff_upload("note.txt", b"  <!doctype html><script>alert(1)</script>")
 
 
 def test_config_precedence(tmp_path, monkeypatch):
