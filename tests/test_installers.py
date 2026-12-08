@@ -20,6 +20,30 @@ def _write_exe(path: Path, body: str) -> Path:
     return path
 
 
+def test_termux_launcher_wrapper_survives_a_missing_exec_bit(tmp_path):
+    """The $PREFIX/bin command must be a wrapper, not a symlink: a source tree with mode 0644 still runs."""
+    prefix, dest = tmp_path / "prefix", tmp_path / "dest"
+    (prefix / "bin").mkdir(parents=True)
+    (dest / "scripts").mkdir(parents=True)
+    for name in ("bash", "sh"):
+        (prefix / "bin" / name).symlink_to(shutil.which(name))
+    runner = dest / "scripts" / "termux-run.sh"
+    runner.write_text('#!/bin/sh\necho RUNNER_OK "$@"\n')
+    runner.chmod(0o644)                                    # worst case: not executable
+    (dest / "scripts" / "termux-install.sh").write_text("")
+    src = (ROOT / "scripts" / "termux-install.sh").read_text()
+    start = src.index('mkdir -p "$PREFIX/bin"')
+    end = src.index('ok "Launcher:', start)
+    block = tmp_path / "launcher-block.sh"
+    block.write_text("ok() { :; }\n" + src[start:end])
+    subprocess.run(["bash", str(block)], check=True, capture_output=True,
+                   env={**os.environ, "PREFIX": str(prefix), "DEST": str(dest)})
+    wrapper = prefix / "bin" / "mcp-browser-agent-termux"
+    assert wrapper.is_file() and not wrapper.is_symlink() and os.access(wrapper, os.X_OK)
+    out = subprocess.run([str(wrapper), "hello world"], check=True, capture_output=True, text=True)
+    assert out.stdout.strip() == "RUNNER_OK hello world"
+
+
 def test_installer_forwards_addons_and_tunnel_to_termux_launcher(tmp_path):
     """`install.sh --addons ... --tunnel` must hand the flags to termux-run.sh (not drop them)."""
     src = tmp_path / "src"

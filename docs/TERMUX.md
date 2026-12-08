@@ -72,7 +72,8 @@ What it does:
    x86 / x86_64) and pins the matching `pydantic`. If no wheel matches,
    it falls back to a Rust source build.
 5. Adds the Playwright environment to `~/.bashrc`, creates
-   `$PREFIX/bin/mcp-browser-agent-termux`, and keeps an existing
+   `$PREFIX/bin/mcp-browser-agent-termux` (a small wrapper, so it still runs
+   even if the source file loses its executable bit), and keeps an existing
    `config.yaml` untouched.
 6. Verifies every import and prints the next command.
 
