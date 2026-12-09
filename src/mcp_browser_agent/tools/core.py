@@ -72,7 +72,7 @@ async def navigate(ctx, url: str) -> str:
         url = "https://" + url
     await ctx.check_url(url)
     page = await ctx.page()
-    resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded", timeout=30000)
+    resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded")
     await ctx.browser.verify_page(page)
     from ..verification import detect
     found = await detect(page)
@@ -97,13 +97,13 @@ async def reload(ctx, hard: bool = False) -> str:
         try:
             await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
             async with ctx.browser.natural_navigation():
-                await page.reload(wait_until="domcontentloaded")
+                await page.reload(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
             await cdp.send("Network.setCacheDisabled", {"cacheDisabled": False})
         finally:
             await cdp.detach()
     else:
         async with ctx.browser.natural_navigation():
-            await page.reload(wait_until="domcontentloaded")
+            await page.reload(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
     return f"Reloaded {page.url}"
 
 
@@ -112,7 +112,7 @@ async def go_back(ctx) -> str:
     """Navigate back in history."""
     page = await ctx.page()
     async with ctx.browser.natural_navigation():
-        r = await page.go_back(wait_until="domcontentloaded")
+        r = await page.go_back(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
     return f"Now at {page.url}" if r else "No previous page."
 
 
@@ -121,7 +121,7 @@ async def go_forward(ctx) -> str:
     """Navigate forward in history."""
     page = await ctx.page()
     async with ctx.browser.natural_navigation():
-        r = await page.go_forward(wait_until="domcontentloaded")
+        r = await page.go_forward(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
     return f"Now at {page.url}" if r else "No next page."
 
 
@@ -349,7 +349,7 @@ async def search(ctx, query: str, engine: str = "") -> str:
         url = b.search_engines[engine_name].format(query=quote_plus(query[:500]))
         await ctx.check_url(url)
         page = await ctx.page()
-        await b.goto(page, url, wait_until="domcontentloaded", timeout=30000)
+        await b.goto(page, url, wait_until="domcontentloaded")
         await ctx.browser.verify_page(page)
         found = await detect(page)
         if not found:

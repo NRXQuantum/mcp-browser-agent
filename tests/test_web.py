@@ -232,7 +232,7 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
     go = await page.get_attribute("#go", "data-mba-ref")
     kinds = set()
     task = asyncio.ensure_future(call(rt, "click", ref=go))
-    end = asyncio.get_running_loop().time() + 8
+    end = asyncio.get_running_loop().time() + 25      # frames + cursor + click can queue up under load
     while asyncio.get_running_loop().time() < end and not {"frame", "cursor", "click"} <= kinds:
         try:
             kinds.add(json.loads(await asyncio.wait_for(ws.recv(), 2))["t"])
@@ -321,6 +321,9 @@ async def test_live_view_ui_in_real_browser(live, site, tmp_path):
         await pg.wait_for_selector("#app:not(.hidden)")
         assert "#token" not in pg.url                                        # fragment scrubbed from the address bar
         assert (await pg.inner_text("#modeBadge")).strip() == "SAFE"
+        await pg.evaluate("() => { handle({ t: 'blocked_group', count: 2 }); handle({ t: 'blocked_group', count: 3 }); }")
+        await until(pg, '() => ' + "document.getElementById('panel').innerText.includes('blocked 5 tracker/ad requests')")
+        assert (await pg.inner_text("#panel")).count("tracker/ad request") == 1
         await call(rt, "navigate", url=site)
         await until(pg, '() => ' + "document.getElementById('screen').src.startsWith('data:image/jpeg')")
         await call(rt, "snapshot")

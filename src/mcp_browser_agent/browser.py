@@ -32,6 +32,19 @@ SEARCH_ENGINES = {
 }
 
 
+def blocked_event(url: str, reason: str, top_level: bool = False) -> dict:
+    """Activity-feed event for a blocked request.
+
+    Subresources whose DNS answer is a sinkhole address (0.0.0.0 / ::) are grouped into one
+    "tracker/ad requests" line instead of flooding the feed (common with a DNS ad-blocker).
+    The audit log still records every single blocked request.
+    """
+    if not top_level and (reason.startswith("address 0.0.0.0 is ") or reason.startswith("address :: is ")):
+        return {"t": "blocked_group", "category": "sinkhole", "count": 1,
+                "host": (urlparse(url).hostname or "")}
+    return {"t": "blocked", "url": redact_url(url), "reason": reason[:200]}
+
+
 # -- human-like pointer paths ---------------------------------------------------------------
 # The agent must not teleport the mouse in a perfectly straight line: sites can score mouse
 # trajectories (constant speed, no curvature, no correction). This is an independent Python
@@ -558,7 +571,7 @@ class BrowserManager:
                 raise Blocked("blocked by block_urls rule")
         except (Blocked, Denied) as e:
             self.rt.audit.write("request_blocked", url=req.url, reason=str(e)[:200], kind=req.resource_type)
-            self.rt.bus.publish({"t": "blocked", "url": redact_url(req.url), "reason": str(e)[:200]})
+            self.rt.bus.publish(blocked_event(req.url, str(e), top_level=top))
             await _safe(route.abort("blockedbyclient"))
             return
         except Exception as e:  # fail closed
@@ -588,7 +601,7 @@ class BrowserManager:
         # follow it as a fresh (re-validated) request. This closes the multi-hop redirect gap
         # into the agent's own control/live-view ports.
         try:
-            resp = await route.fetch(max_redirects=0, timeout=30000)
+            resp = await route.fetch(max_redirects=0, timeout=self.s.page_timeout_ms)
             loc = resp.headers.get("location")
             if 300 <= resp.status < 400 and loc:
                 target = urljoin(req.url, loc)
@@ -658,6 +671,7 @@ class BrowserManager:
         as a real Chromium navigation. The first request still went through the redirect guard,
         and the challenge response was final (not a redirect), so the retry starts from a URL we
         already validated."""
+        kwargs.setdefault("timeout", self.s.page_timeout_ms)
         before = await self.context.cookies() if self.context else []
         resp = await page.goto(url, **kwargs)
         kind = await self._infra_challenge(page, resp)

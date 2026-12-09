@@ -153,17 +153,32 @@ def test_upload_sniffing_accepts_real_media_and_rejects_active_or_mismatched_con
         sniff_upload("note.txt", b"  <!doctype html><script>alert(1)</script>")
 
 
+def test_blocked_event_groups_sinkholed_subresources_only():
+    from mcp_browser_agent.browser import blocked_event
+    reason = "address 0.0.0.0 is private/loopback/link-local/reserved (SSRF protection)"
+    ev = blocked_event("https://ad.example/track.js", reason)
+    assert ev == {"t": "blocked_group", "category": "sinkhole", "count": 1, "host": "ad.example"}
+    ev6 = blocked_event("https://cdn.example/p.js", "address :: is private/loopback/link-local/reserved (SSRF protection)")
+    assert ev6["t"] == "blocked_group" and ev6["host"] == "cdn.example"
+    # a real top-level navigation to a sinkhole must still be shown, and LAN blocks are never hidden
+    assert blocked_event("https://ad.example/", reason, top_level=True)["t"] == "blocked"
+    lan = blocked_event("http://192.168.1.1/x.js", "address 192.168.1.1 is private/loopback/link-local/reserved (SSRF protection)")
+    assert lan["t"] == "blocked"
+
+
 def test_config_precedence(tmp_path, monkeypatch):
     f = tmp_path / "c.yaml"
-    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\n")
+    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\nnav_timeout_ms: 45000\n")
     monkeypatch.setenv("MBA_PORT", "2222")
     s = load_settings(str(f), {"port": 3333})
     assert s.port == 3333 and s.enabled_tools == ["cookies"]
+    assert s.nav_timeout_ms == 45000 and s.page_timeout_ms == 45000
     assert load_settings(str(f)).port == 2222
     monkeypatch.delenv("MBA_PORT")
     assert load_settings(str(f)).port == 1111
     assert Settings().mode == "safe" and Settings().host == "127.0.0.1" and Settings().allow_localhost
     assert Settings().tools_default_on
+    assert Settings(nav_timeout_ms=1).page_timeout_ms == 5000 and Settings(nav_timeout_ms=10**9).page_timeout_ms == 180000
     f.write_text("bogus: 1\n")
     with pytest.raises(ValueError):
         load_settings(str(f))

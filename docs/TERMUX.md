@@ -249,6 +249,12 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   HUMAN also counts repeated solves; if you have retried many times, try
   `--fresh-profile` once to start from a clean cookie jar. The project never
   solves or bypasses the challenge.
+* **Activity shows `blocked ... address 0.0.0.0` or `tracker/ad requests`** — a DNS/VPN
+  ad-blocker on the device is answering those ad/analytics hosts with `0.0.0.0`/`::`.
+  The SSRF guard refuses non-public addresses, so the requests are blocked (harmless).
+  Subresources are now grouped into one "N tracker/ad requests" line instead of flooding
+  the feed; the audit log still records every request. If `navigate` times out on a heavy
+  page, raise `nav_timeout_ms` in `config.yaml` (5000-180000, default 30000) and restart.
 * **`connect_over_cdp ... ECONNREFUSED 127.0.0.1:<port>` right after
   "Chromium ready"** — an older launcher reused the `DevToolsActivePort`
   left by a killed run. The current launcher deletes that file and waits for

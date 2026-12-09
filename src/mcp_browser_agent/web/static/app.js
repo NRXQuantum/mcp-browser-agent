@@ -144,6 +144,22 @@ function ripple(x, y, hold) {
 }
 function addFeed(ev) {
   let line = null;
+  if (ev.t === "blocked_group") {
+    // Sinkholed ad/tracker hosts (DNS -> 0.0.0.0 / ::) are grouped into one line instead of
+    // flooding the feed; every request is still in the audit log.
+    const n = ev.count || 1;
+    const i = feed.findIndex((x) => x.startsWith("⛔ blocked ") && x.includes("tracker/ad request"));
+    let total = n;
+    if (i >= 0) {
+      const m = feed[i].match(/^⛔ blocked (\d+)/);
+      total = (m ? +m[1] : 0) + n;
+      feed.splice(i, 1);
+    }
+    feed.push(`⛔ blocked ${total} tracker/ad request${total === 1 ? "" : "s"} (DNS sinkhole → 0.0.0.0/::, SSRF guard; details in the audit log)`);
+    if (feed.length > 300) feed.shift();
+    if (tab === "activity") renderPanel();
+    return;
+  }
   if (ev.t === "action" && ev.phase === "start") line = `▶ ${ev.tool} ${JSON.stringify(ev.args || {}).slice(0, 120)}`;
   else if (ev.t === "action") line = `${ev.status === "ok" ? "✔" : "✖"} ${ev.tool} ${ev.status}${ev.error ? ": " + ev.error : ""} (${ev.ms}ms)`;
   else if (ev.t === "click") line = `🖱 click ${Math.round(ev.x)},${Math.round(ev.y)} ${ev.button}`;
