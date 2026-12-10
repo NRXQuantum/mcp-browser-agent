@@ -670,19 +670,29 @@ class BrowserManager:
         """Navigate; if our safe re-fetch itself triggers an infrastructure challenge, retry once
         as a real Chromium navigation. The first request still went through the redirect guard,
         and the challenge response was final (not a redirect), so the retry starts from a URL we
-        already validated."""
+        already validated.
+
+        Some sites (e.g. Facebook) answer the synthetic re-fetch stack with a bare HTTP 400 and an
+        "Error / Sorry, something went wrong" page instead of a PX/Cloudflare challenge. Treat that
+        as a rejected synthetic request too: restore the cookie jar and retry once as a natural
+        navigation, which is what a human browser sends.
+        """
         kwargs.setdefault("timeout", self.s.page_timeout_ms)
         before = await self.context.cookies() if self.context else []
         resp = await page.goto(url, **kwargs)
-        kind = await self._infra_challenge(page, resp)
         target = page.url
-        if not kind or not target.startswith(("http://", "https://")):
+        if not target.startswith(("http://", "https://")):
             return resp
-        # A PX/Cloudflare 403 often sets a cookie that marks this session as blocked. The
-        # synthetic request created it, so drop it (and restore the pre-navigation jar) before
-        # the natural retry.
+        reason = await self._infra_challenge(page, resp)
+        if not reason and resp is not None and resp.status == 400:
+            reason = "http-400"
+        if not reason:
+            return resp
+        # A PX/Cloudflare block often sets a cookie that marks this session as blocked, and an
+        # anti-bot 400 may do the same. The synthetic request created it, so drop it (and restore
+        # the pre-navigation jar) before the natural retry.
         await self._restore_domain_cookies(target, before)
-        self.rt.audit.write("natural_navigation", url=redact_url(target), reason=kind)
+        self.rt.audit.write("natural_navigation", url=redact_url(target), reason=reason)
         self._natural_nav = target
         try:
             return await page.goto(target, **kwargs)

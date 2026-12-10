@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **141 passed**, 0 failed |
+| Full pytest suite | **142 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -38,8 +38,8 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 | DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
 | `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
 | Agent pointer path (curved Bézier + Fitts's law, jitter, overshoot) | PASS (`test_human_mouse_path_is_curved_and_lands_exactly`); a straight, constant-speed line is itself a bot signal |
-| Top-level safe re-fetch (used to validate redirect hops) | **Blocked by Fiverr/HUMAN** — `route.fetch` sends no `Sec-Fetch-Mode/Dest/Site`; measured 403 with the re-fetch vs 200 on a real navigation, same browser/profile/IP, seconds apart |
-| Automatic natural retry on a 4xx PX/Cloudflare page | PASS — drops the cookies the synthetic response set (PX `_pxhd`), restores the pre-navigation jar, retries once as a real navigation. Fiverr returned 200 + the full homepage in the probe; `test_natural_retry_when_safe_fetch_looks_automated` |
+| Top-level safe re-fetch (used to validate redirect hops) | **Blocked by Fiverr/HUMAN and Facebook** — `route.fetch` sends no `Sec-Fetch-Mode/Dest/Site`; measured 403 (Fiverr) / **HTTP 400 + "Sorry, something went wrong"** (Facebook login) from the re-fetch vs 200 on a real navigation, same browser/profile/IP, seconds apart |
+| Automatic natural retry on a blocked safe re-fetch | PASS — drops the cookies the synthetic response set (PX `_pxhd`), restores the pre-navigation jar, retries once as a real navigation. Fiverr returned 200 + the full homepage; Facebook login returned 200 + the real login form (a hard reload of the error page proved the same). Covers PX/Cloudflare pages and a bare HTTP 400. Tests: `test_natural_retry_when_safe_fetch_looks_automated`, `test_natural_retry_when_safe_fetch_gets_http_400` |
 | Fiverr / HUMAN ("It needs a human touch") challenge page | **Detected** (`test_px_human_touch_page_is_detected`); after the natural retry a remaining challenge is handed to the human, never solved |
 | Termux launcher WebGL (old `--disable-gpu --disable-software-rasterizer`) | **Broken** — WebGL1/2 returned `null` over CDP; fixed by enabling SwiftShader. HUMAN/PerimeterX uses WebGL, so this mattered |
 | Persistent profile over CDP | PASS — the agent now adopts the launcher's default context (`--use-existing-context`) instead of an empty one, so cookies/clearance survive restarts |

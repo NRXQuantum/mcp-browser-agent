@@ -232,13 +232,18 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
     go = await page.get_attribute("#go", "data-mba-ref")
     kinds = set()
     task = asyncio.ensure_future(call(rt, "click", ref=go))
-    end = asyncio.get_running_loop().time() + 25      # frames + cursor + click can queue up under load
-    while asyncio.get_running_loop().time() < end and not {"frame", "cursor", "click"} <= kinds:
-        try:
-            kinds.add(json.loads(await asyncio.wait_for(ws.recv(), 2))["t"])
-        except asyncio.TimeoutError:
-            break
+
+    async def drain(seconds):
+        end = asyncio.get_running_loop().time() + seconds
+        while asyncio.get_running_loop().time() < end and not {"frame", "cursor", "click"} <= kinds:
+            try:
+                kinds.add(json.loads(await asyncio.wait_for(ws.recv(), 1))["t"])
+            except asyncio.TimeoutError:
+                break
+
+    await drain(25)                                                   # frames + cursor + click can queue up under load
     await task
+    await drain(10)                                                   # a slow click may finish after the first window
     assert {"frame", "cursor", "click"} <= kinds                      # live view saw frames, pointer and click
     # shared control: the human's mouse/keyboard work without an explicit takeover
     box = await page.locator("#go").bounding_box()
