@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **142 passed**, 0 failed |
+| Full pytest suite | **144 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -38,8 +38,9 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 | DuckDuckGo / Brave / Bing search from the same IP | PASS (real results) |
 | `search` and `navigate` fallback after a challenged search URL | PASS (unit/browser tests) |
 | Agent pointer path (curved Bézier + Fitts's law, jitter, overshoot) | PASS (`test_human_mouse_path_is_curved_and_lands_exactly`); a straight, constant-speed line is itself a bot signal |
-| Top-level safe re-fetch (used to validate redirect hops) | **Blocked by Fiverr/HUMAN and Facebook** — `route.fetch` sends no `Sec-Fetch-Mode/Dest/Site`; measured 403 (Fiverr) / **HTTP 400 + "Sorry, something went wrong"** (Facebook login) from the re-fetch vs 200 on a real navigation, same browser/profile/IP, seconds apart |
-| Automatic natural retry on a blocked safe re-fetch | PASS — drops the cookies the synthetic response set (PX `_pxhd`), restores the pre-navigation jar, retries once as a real navigation. Fiverr returned 200 + the full homepage; Facebook login returned 200 + the real login form (a hard reload of the error page proved the same). Covers PX/Cloudflare pages and a bare HTTP 400. Tests: `test_natural_retry_when_safe_fetch_looks_automated`, `test_natural_retry_when_safe_fetch_gets_http_400` |
+| Top-level safe re-fetch (used to validate redirect hops) | **Blocked by Fiverr/HUMAN and Facebook** — `route.fetch` sends no `Sec-Fetch-Mode/Dest/Site`; measured 403 (Fiverr) / **HTTP 400 + "Sorry, something went wrong"** (Facebook login, link clicks, JS navigations) from the re-fetch vs 200 on a real navigation, same browser/profile/IP, seconds apart |
+| Automatic natural retry on a blocked safe re-fetch | PASS — drops the cookies the synthetic response set (PX `_pxhd`), restores the pre-navigation jar, retries once as a real navigation. Fiverr returned 200 + the full homepage; Facebook login returned 200 + the real login form (a hard reload of the error page proved the same). Covers PX/Cloudflare pages and a bare HTTP 400, for `goto` as well as link clicks/JS navigations. Tests: `test_natural_retry_when_safe_fetch_looks_automated`, `test_natural_retry_when_safe_fetch_gets_http_400`, `test_top_level_400_on_link_click_is_retried_natively` |
+| Form POST / login submit | PASS — a non-idempotent top-level navigation is sent natively once, never replayed through `route.fetch`; replaying it without `Sec-Fetch-Mode` made Facebook drop the `cryptedUid` hand-off and the 2FA page showed "Sorry, something went wrong" (`test_form_post_navigation_is_not_replayed`) |
 | Fiverr / HUMAN ("It needs a human touch") challenge page | **Detected** (`test_px_human_touch_page_is_detected`); after the natural retry a remaining challenge is handed to the human, never solved |
 | Termux launcher WebGL (old `--disable-gpu --disable-software-rasterizer`) | **Broken** — WebGL1/2 returned `null` over CDP; fixed by enabling SwiftShader. HUMAN/PerimeterX uses WebGL, so this mattered |
 | Persistent profile over CDP | PASS — the agent now adopts the launcher's default context (`--use-existing-context`) instead of an empty one, so cookies/clearance survive restarts |
@@ -48,6 +49,23 @@ Google's interstitial is a human-verification challenge, not a fingerprint bug: 
 it**. `search_fallback` (default on) retries the same query on DuckDuckGo when a search URL lands on a challenge, and the
 live view hands a non-search challenge to the human. A persistent profile (the Termux launcher's default) keeps
 cookies/consent across runs; `--fresh-profile` returns to an ephemeral profile.
+
+## Credits and references
+
+The Facebook fix was validated with our own local probes; these public sources independently corroborate that the
+"Sorry, something went wrong" page is a rejection of non-browser request stacks, not a Facebook outage:
+
+* Apify, *Social Media Scraping: How to Scrape 7 Platforms (2026)* — a plain HTTP request to a Facebook Page
+  returned the 400 error page while a real browser loaded the page: <https://use-apify.com/blog/social-media-scraping-guide>
+* Allscreenshots, *Kitesurf vs Playwright + Chromium: a 25-site screenshot benchmark* (2026) — the Puppeteer-based
+  Kitesurf stack captured the same Facebook 400 error page, pointing at the request stack rather than a profile:
+  <https://allscreenshots.com/blog/kitesurf-vs-playwright-chromium-benchmark>
+* ntkhang03, *Login Facebook mbasic* gist (2024) — prior art for retrying a login when the response contains
+  "Sorry, something went wrong."; we implement recovery at the browser route level and copied no code:
+  <https://gist.github.com/ntkhang03/005663cbbd0306555174f63d64c537db>
+
+The PerimeterX/Fiverr `Sec-Fetch-*` measurement, the POST replay finding (Facebook's `Missing cryptedUid`) and the
+route-level retry are this project's own probes (`tests/test_browser_features.py`).
 
 ## Platform matrix
 

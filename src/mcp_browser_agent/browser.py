@@ -596,16 +596,36 @@ class BrowserManager:
             # hops are still validated by _on_request; see docs/SECURITY_MODEL.md.
             await _safe(route.continue_())
             return
+        # Non-idempotent top-level navigations (a form POST, e.g. a login submit) must reach the
+        # server exactly once and with Chromium's real headers. route.fetch() replays the body but
+        # sends no Sec-Fetch-Mode/Dest, and servers that bind the response to a real navigation
+        # answer differently: Facebook's login POST then omits the cryptedUid hand-off and the
+        # 2FA step dies with "Sorry, something went wrong" / "Missing cryptedUid". Redirect hops
+        # are native anyway and are still authorised in _on_request before content is returned.
+        if req.method not in ("GET", "HEAD"):
+            await _safe(route.continue_())
+            return
         # Playwright does not re-route redirect hops, so top-level navigations are fetched
         # WITHOUT following redirects: validate every Location ourselves, then let the browser
         # follow it as a fresh (re-validated) request. This closes the multi-hop redirect gap
         # into the agent's own control/live-view ports.
+        before = await self.context.cookies() if self.context else []
         try:
             resp = await route.fetch(max_redirects=0, timeout=self.s.page_timeout_ms)
             loc = resp.headers.get("location")
             if 300 <= resp.status < 400 and loc:
                 target = urljoin(req.url, loc)
                 await self.rt.authorize_navigation(target, top_level=True)
+            if resp.status == 400:
+                # Some sites (e.g. Facebook) reject the synthetic re-fetch stack itself with a
+                # bare HTTP 400 + "Sorry, something went wrong" page, even for a GET that the
+                # browser loads fine (link clicks, JS navigations, goto's safe re-fetch). Drop
+                # the cookies that response set, then let Chromium perform the navigation with
+                # the headers a real browser sends.
+                await self._restore_domain_cookies(req.url, before)
+                self.rt.audit.write("natural_navigation", url=redact_url(req.url), reason="http-400")
+                await _safe(route.continue_())
+                return
             await route.fulfill(response=resp)
         except (Blocked, Denied) as e:
             self.rt.audit.write("request_blocked", url=req.url, reason=f"redirect: {str(e)[:200]}", kind=req.resource_type)

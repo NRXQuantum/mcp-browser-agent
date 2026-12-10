@@ -328,6 +328,97 @@ async def test_natural_retry_when_safe_fetch_gets_http_400(home):
         srv.shutdown()
 
 
+async def test_form_post_navigation_is_not_replayed(home):
+    """A top-level form POST (a login submit) must reach the server once, as a real navigation.
+    route.fetch() replays it without Sec-Fetch-Mode/Dest; Facebook then omits the cryptedUid
+    hand-off and the 2FA step dies. Redirect hops are native and still guarded."""
+    log = []
+    form = b'<html><title>form</title><body><form method=post action=/login><button id=b>go</button></form></body></html>'
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def _send(self, code, body, extra=()):
+            self.send_response(code)
+            for k, v in extra:
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            if self.path == "/form":
+                self._send(200, form)
+                return
+            cookie = self.headers.get("cookie") or ""
+            ok = "uid=secret" in cookie
+            log.append((self.path, "cookie" if ok else "nocookie"))
+            self._send(200 if ok else 400, b"<html><title>verify</title><body>2fa</body></html>"
+                       if ok else b"<html><title>Error</title><body>Sorry, something went wrong.</body></html>")
+        def do_POST(self):
+            mode = self.headers.get("sec-fetch-mode")
+            log.append(("/login", mode))
+            extra = [("Set-Cookie", "uid=secret; Path=/")] if mode == "navigate" else []
+            self._send(302, b"", extra + [("Location", "/verify")])
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    try:
+        await call(rt, "navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/form")
+        page = await bm.active_page()
+        async with page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+            await page.click("#b")
+        assert await page.title() == "verify"                       # native POST -> cookie -> native 2FA hop
+        assert ("/login", "navigate") in log
+        assert ("/verify", "cookie") in log
+    finally:
+        await bm.stop()
+        srv.shutdown()
+
+
+async def test_top_level_400_on_link_click_is_retried_natively(home):
+    """A link click (not goto) is still a top-level GET: if the synthetic re-fetch gets a bare
+    400, the route must drop the synthetic cookies and let Chromium navigate for real."""
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            mode = self.headers.get("sec-fetch-mode")
+            if self.path == "/":
+                body = b'<html><title>home</title><body><a id=a href="/next">next</a></body></html>'
+                self.send_response(200)
+            elif mode == "navigate":
+                hits.append("native")
+                body = b"<html><title>next</title><body>ok</body></html>"
+                self.send_response(200)
+            else:
+                hits.append("synthetic")
+                body = b"<html><title>Error</title><body>Sorry, something went wrong.</body></html>"
+                self.send_response(400)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    rt, bm = await make_runtime(home)
+    rt.allowed_once.add("127.0.0.1")
+    try:
+        await call(rt, "navigate", url=f"http://127.0.0.1:{srv.server_address[1]}/")
+        page = await bm.active_page()
+        async with page.expect_navigation(wait_until="domcontentloaded", timeout=15000):
+            await page.click("#a")
+        assert await page.title() == "next"
+        assert hits[-2:] == ["synthetic", "native"]
+        assert "natural_navigation" in open(rt.settings.audit_log).read()
+    finally:
+        await bm.stop()
+        srv.shutdown()
+
+
 async def test_multi_hop_redirect_to_control_port_is_not_returned(env):
     """Regression for the multi-hop gap: only the first hop of a redirect chain reaches Playwright's route handler."""
     rt, bm = env
