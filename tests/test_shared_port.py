@@ -62,6 +62,20 @@ async def test_live_tunnel_refuses_open_shared_port(tmp_path):
     assert mixed_shared_access_error(s, True, True) is None
 
 
+def test_shared_tunnel_origins_include_mcp_tunnel_on_shared_port(tmp_path):
+    s = Settings(home=str(tmp_path), port=8766, mcp_port=8766, transport="streamable-http")
+    rt = Runtime(s)
+    assert rt.tunnel.live_origins() == set()
+    rt.tunnel.get("mcp").url = "https://m-shared.trycloudflare.com"
+    rt.tunnel.get("live").url = "https://l-shared.trycloudflare.com"
+    assert rt.tunnel.live_origins() == {
+        "https://m-shared.trycloudflare.com", "http://m-shared.trycloudflare.com",
+        "https://l-shared.trycloudflare.com", "http://l-shared.trycloudflare.com"}
+    rt.settings.mcp_port = 8767                        # separate ports: the MCP tunnel is not a live-view origin
+    assert rt.tunnel.live_origins() == {
+        "https://l-shared.trycloudflare.com", "http://l-shared.trycloudflare.com"}
+
+
 async def test_external_access_refused_while_shared_live_tunnel_runs(tmp_path):
     s = Settings(home=str(tmp_path), port=8766, mcp_port=8766, transport="streamable-http",
                  addons=["cloudflare-tunnel"])

@@ -287,12 +287,21 @@ class TunnelManager:
         return self._tunnels[target]
 
     def live_origins(self) -> set[str]:
-        """Exact browser Origin(s) of the live-view tunnel, accepted by the live-view CSRF guard (empty when stopped)."""
-        url = self._tunnels["live"].url
-        if not url:
-            return set()
-        host = urlsplit(url).hostname
-        return {f"https://{host}", f"http://{host}"} if host else set()
+        """Exact browser Origin(s) of the live-view tunnel, accepted by the live-view CSRF guard (empty when stopped).
+
+        On a shared port the MCP tunnel also serves the live view, so its origin is accepted as well.
+        """
+        s = self.rt.settings
+        shared = s.transport == "streamable-http" and int(s.port) == int(s.mcp_port)
+        urls = [self._tunnels["live"].url, self._tunnels["mcp"].url if shared else None]
+        origins: set[str] = set()
+        for url in urls:
+            if not url:
+                continue
+            host = urlsplit(url).hostname
+            if host:
+                origins |= {f"https://{host}", f"http://{host}"}
+        return origins
 
     def _publish(self) -> None:
         self.rt.bus.publish({"t": "tunnel", **self.public()})

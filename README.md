@@ -127,7 +127,8 @@ Termux launcher, which no longer injects `--port/--mcp-port` defaults so `config
 
 Because shared mode reuses the live-view listener, `host`, TLS (`--tls-cert/--tls-key`), `allowed_hosts`,
 `allowed_origins` and `rate_limit_per_min` apply to both surfaces; the live view still needs its token/password and
-`/mcp` still needs its bearer token (unless `external-access`).
+`/mcp` still needs its bearer token (unless `external-access`). If both the MCP tunnel and the live-view tunnel are
+running, both public Origins are accepted for the live view while they run (each tunnel is an explicit human action).
 
 ### Configuration file, environment and flags
 The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.2.0 example:
@@ -290,7 +291,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, sub-resource redirect hops (top-level navigations are re-validated), pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **140 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **141 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, upload sniffing (media/PDF/text only, mismatched or active content rejected), sinkhole/tracker block grouping (top-level and LAN blocks stay visible), config precedence, CLI loopback flags, no-shell check.
 * 25 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, human-file attach to a label/form/file input or a real CDP drag-and-drop zone, session save/restore masking & path containment, script guard, prompt-injection fencing, all built-in tools on and disable/re-enable flow, and screen recording (fixed clip + start/stop, element/region capture, custom fps/bitrate/scale, storyboard and `video_frames` range, validation).
 * 12 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, human uploads (auth, type/size/quota limits, traversal flattening, image preview, human-only delete), WebSocket auth + frames/cursor/click events, shared input, human touch holding new agent actions until release, and a **real-browser UI test** (fragment login, watch, shared click/typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
