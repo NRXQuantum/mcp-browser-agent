@@ -37,8 +37,12 @@ Launcher options:
 
 Everything else is passed to `mcp-browser-agent serve`, e.g.:
   --port 8765  --mcp-port 8766  --transport streamable-http|stdio
+  --port 8766  --mcp-port 8766    (same value = live view + /mcp on ONE port)
   --tunnel  --tunnel-live
   --trusted  --allowed-domain example.com  --enable-tools cookies,forms
+
+Ports also come from config.yaml; the launcher no longer overrides them,
+so `port` and `mcp_port` can be set (or made equal) there.
 
 Default transport is streamable-http (single terminal, no MCP client needed
 on stdin). Use --transport stdio when an MCP client launches this command.
