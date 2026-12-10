@@ -10,7 +10,7 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **127 passed**, 0 failed |
+| Full pytest suite | **140 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
@@ -18,6 +18,7 @@ Node 22, cloudflared installed on the device.
 | Cloudflare quick tunnel, **MCP** | PASS over the real public URL: token-free MCP `initialize` returned 200; browser-like `Origin` was rejected |
 | Cloudflare quick tunnel, **live view (opt-in)** | PASS over the real public URL: login page 200, unauthenticated state 401, login with the tunnel's public Origin 200, authenticated state 200, forged Origin 403 |
 | Tunnel command follows the configured port | PASS (MCP `--mcp-port`, live view `--port`; covered for several ports) |
+| Shared live-view + MCP port | PASS (`port == mcp_port`: one listener, live view `/`, MCP `/mcp`, bearer/Host/Origin checks, token-free + live-tunnel interlock; `tests/test_shared_port.py`) |
 | Termux installer → launcher add-on/tunnel hand-off | PASS (`--addons`/`--tunnel`/`--tunnel-live` reach `termux-run.sh`) |
 | Public tunnel URLs in the Termux launcher | PASS (public MCP and live-view URLs parsed from the agent log) |
 

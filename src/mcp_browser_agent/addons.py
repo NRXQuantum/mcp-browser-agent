@@ -67,6 +67,13 @@ class AddonManager:
     def install(self, name: str, who: str = "cli") -> None:
         if name not in KNOWN:
             raise ValueError(f"unknown add-on {name!r}; known: {sorted(KNOWN)}")
+        if name == "external-access":
+            from .config import mixed_shared_access_error
+            live = self.rt.tunnel.get("live")
+            running = bool(live.url or live.status in ("starting", "running"))
+            err = mixed_shared_access_error(self.rt.settings, True, running)
+            if err:
+                raise ValueError(err)
         d = self.rt.state.data["addons"]
         if name not in d:
             d[name] = {"installed_at": int(time.time()), "by": who}

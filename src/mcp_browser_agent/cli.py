@@ -79,6 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="publish the MCP endpoint through a Cloudflare quick tunnel (implies streamable-http + the cloudflare-tunnel add-on)")
     s.add_argument("--tunnel-live", dest="tunnel_live", action="store_const", const=True, default=None,
                    help="ALSO publish the authenticated live view (separate tunnel; still requires the live-view sign-in)")
+    s.add_argument("--allow-open-shared-mcp", dest="allow_open_shared_mcp", action="store_const", const=True, default=None,
+                   help="DANGEROUS: with --tunnel-live + external-access, allow token-free MCP on a shared live-view port")
     s.add_argument("--persist-token", dest="persist_token", action="store_const", const=True, default=None,
                    help="keep one stable live-view token across restarts (<home>/token)")
     t = sub.add_parser("tools", help="list tools"); add_common(t)
@@ -106,7 +108,7 @@ def settings_from(args):
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
                                                "use_existing_context",
-                                               "addons", "tunnel", "tunnel_live", "persist_token")}
+                                               "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"
     if getattr(args, "trusted_scope", None):
@@ -174,6 +176,9 @@ async def start_tunnel(rt, target: str = "mcp") -> None:
         if t.url:
             if target == "live":
                 log(f"\n  PUBLIC LIVE VIEW:  {t.url}/  (sign-in with the live-view token/password is still required)")
+                if rt.settings.transport == "streamable-http" and rt.settings.port == rt.settings.mcp_port:
+                    auth_note = "no token needed (external-access add-on)" if rt.addons.installed("external-access") else "send  Authorization: Bearer <token>"
+                    log(f"  SAME PORT ALSO SERVES MCP:  {t.url}/mcp   ({auth_note})")
             else:
                 auth_note = "no token needed (external-access add-on)" if rt.addons.installed("external-access") else "send  Authorization: Bearer <token>"
                 log(f"\n  PUBLIC MCP URL:  {t.url}/mcp   ({auth_note})")
@@ -194,6 +199,12 @@ async def serve(args) -> None:
     settings = settings_from(args)
     choose_browser(settings)
     rt = Runtime(settings)
+    from .mcp_http import mixed_shared_access_error, shared_endpoint, shared_port
+    shared = shared_port(settings)
+    error = mixed_shared_access_error(settings, rt.addons.installed("external-access"))
+    if error:
+        log(f"  [!] {error}")
+        raise SystemExit(2)
     stable = settings.persist_token or rt.addons.installed("external-access")
     token = settings.token or os.environ.get("MBA_TOKEN") or (load_or_create_token(settings.home) if stable else new_token())
     password = settings.password or os.environ.get("MBA_PASSWORD")
@@ -210,7 +221,11 @@ async def serve(args) -> None:
     bridge = McpBridge(rt, settings.host if settings.is_loopback_bind else "127.0.0.1", settings.mcp_port)
     bridge.sync()
     auth = Auth(token, password)
-    app = create_app(rt, auth, settings.port, tls)
+    mcp_app = mcp_lifespan = None
+    if shared:
+        mcp_app, mcp_lifespan = shared_endpoint(bridge, auth, settings, rt,
+                                                loopback_only=not settings.is_loopback_bind)
+    app = create_app(rt, auth, settings.port, tls, mcp_app=mcp_app, mcp_lifespan=mcp_lifespan)
     cfg = uvicorn.Config(app, host=settings.host, port=settings.port, log_level="warning", ssl_certfile=cert, ssl_keyfile=key,
                          ws_max_size=1 << 20, server_header=False)
     web = uvicorn.Server(cfg)
@@ -219,6 +234,8 @@ async def serve(args) -> None:
     scheme = "https" if tls else "http"
     log(f"\n  Live view:  {scheme}://{'localhost' if settings.is_loopback_bind else settings.host}:{settings.port}/#token={token}")
     log("  (the token is in the URL fragment: it is never sent to the server nor logged; keep it secret)")
+    if shared:
+        log(f"  MCP shares this ONE port (single listener): {scheme}://127.0.0.1:{settings.port}/mcp")
     if password:
         log("  Password login enabled (from env MBA_PASSWORD).")
     log(f"  Mode: {rt.mode.upper()}   Audit log: {settings.audit_log}")
@@ -242,18 +259,22 @@ async def serve(args) -> None:
             await bridge.mcp.run_stdio_async()
         else:
             from .mcp_http import run_http
+            where = "same listener as the live view" if shared else "own port"
             if rt.addons.installed("external-access"):
-                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (TOKEN-FREE: external-access add-on is installed)")
+                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (TOKEN-FREE: external-access add-on is installed; {where})")
                 log("  [!] Anyone who can reach this URL can drive the browser. SAFE mode still asks you before sensitive actions.\n")
             else:
-                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (Authorization: Bearer <token>)\n")
+                log(f"  MCP endpoint: http://127.0.0.1:{settings.mcp_port}/mcp  (Authorization: Bearer <token>; {where})\n")
             if rt.addons.installed("external-access") and rt.mode == "trusted":
                 log("  [!!] Token-free access + FULL CONTROL: nobody is asked about anything. Strongly discouraged.")
             if settings.tunnel:
                 tasks.append(asyncio.ensure_future(start_tunnel(rt)))
             if settings.tunnel_live:
                 tasks.append(asyncio.ensure_future(start_tunnel(rt, "live")))
-            await run_http(bridge, auth, settings, rt)
+            if shared:
+                await tasks[0]          # one listener already serves both the live view and /mcp
+            else:
+                await run_http(bridge, auth, settings, rt)
     finally:
         await rt.tunnel.stop_all()
         rt.audit.write("server_stopped")

@@ -124,16 +124,10 @@ get_arg() {
   return 1
 }
 
-# Defaults (all overridable by the caller).
+# Defaults (all overridable by the caller). Do NOT pass --port / --mcp-port here: the Python defaults are the same,
+# and explicit flags would override config.yaml (including the "both ports identical = one shared listener" setup).
 if ! has_arg --transport; then
   ARGS+=(--transport streamable-http)
-fi
-TRANSPORT=$(get_arg --transport 2>/dev/null || printf 'streamable-http')
-if [ "$TRANSPORT" = "streamable-http" ] && ! has_arg --mcp-port; then
-  ARGS+=(--mcp-port 8766)
-fi
-if ! has_arg --port; then
-  ARGS+=(--port 8765)
 fi
 if ! has_arg --config && [ -f "$REPO_DIR/config.yaml" ]; then
   ARGS+=(--config "$REPO_DIR/config.yaml")
@@ -315,7 +309,9 @@ fi
       LIVE_URL=$(grep -o 'http[^ ]*#token=[A-Za-z0-9_-]*' "$AGENT_LOG" 2>/dev/null | tail -n 1)
       if [ -n "$LIVE_URL" ]; then
         log "Live view: $LIVE_URL"
-        log "MCP endpoint: http://127.0.0.1:$(get_arg --mcp-port 2>/dev/null || echo 8766)/mcp  (Bearer token is in the live-view URL)"
+        MCP_URL=$(grep -o 'http://127\.0\.0\.1:[0-9][0-9]*/mcp' "$AGENT_LOG" 2>/dev/null | tail -n 1)
+        [ -n "$MCP_URL" ] || MCP_URL="http://127.0.0.1:$(get_arg --mcp-port 2>/dev/null || echo 8766)/mcp"
+        log "MCP endpoint: $MCP_URL  (Bearer token is in the live-view URL)"
         if [ "$OPEN_LIVE" = 1 ]; then
           termux-open-url "$LIVE_URL" >/dev/null 2>&1 || true
         fi

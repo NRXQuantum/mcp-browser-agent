@@ -69,6 +69,7 @@ class Settings:
     addons: list[str] = field(default_factory=list)  # declaratively installed: external-access, full-control, cloudflare-tunnel
     tunnel: bool = False                 # start the MCP Cloudflare quick tunnel together with the server
     tunnel_live: bool = False            # ALSO publish the authenticated live view (separate, opt-in tunnel)
+    allow_open_shared_mcp: bool = False  # DANGEROUS: token-free MCP on a shared port even with --tunnel-live
     cloudflared_path: str | None = None  # custom cloudflared binary
     persist_token: bool = False          # keep one stable live-view token across restarts (stored 0600 in <home>/token)
     # --- tools / plugins / downloads -----------------------------------------------------
@@ -139,10 +140,36 @@ class Settings:
         return d
 
 
+def shared_port(settings: Settings) -> bool:
+    """True when the MCP endpoint rides on the live-view listener instead of its own port."""
+    return settings.transport == "streamable-http" and int(settings.port) == int(settings.mcp_port)
+
+
+def mixed_shared_access_error(settings: Settings, external_access: bool, live_requested: bool | None = None) -> str | None:
+    """Refuse the combination that silently turns the public live-view URL into token-free MCP.
+
+    `external-access` removes the bearer requirement. A live-view tunnel publishes the whole shared port, including
+    `/mcp`, so unless the human explicitly opts in we stop before opening it and suggest separate ports.
+    `live_requested` defaults to the startup flag (`tunnel_live`); runtime callers pass whether a live tunnel is
+    already running / is being started.
+    """
+    if not shared_port(settings):
+        return None
+    live = settings.tunnel_live if live_requested is None else live_requested
+    if external_access and live and not settings.allow_open_shared_mcp:
+        return (
+            "refusing: port and mcp_port are the same, the external-access add-on makes /mcp token-free, and a "
+            "live-view tunnel would publish that same port. Anyone with the live-view URL could drive the browser. "
+            "Use two different ports (--port / --mcp-port), remove external-access, stop the live tunnel, or set "
+            "allow_open_shared_mcp / pass --allow-open-shared-mcp if you really accept that risk."
+        )
+    return None
+
+
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
-          "use_existing_context", "human_verification", "tunnel", "tunnel_live", "persist_token", "search_fallback",
-          "tools_default_on"}
+          "use_existing_context", "human_verification", "tunnel", "tunnel_live", "allow_open_shared_mcp",
+          "persist_token", "search_fallback", "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "nav_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
 

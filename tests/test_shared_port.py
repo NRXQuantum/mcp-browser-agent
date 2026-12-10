@@ -1,0 +1,109 @@
+"""Single shared listener: live view `/` and streamable-HTTP MCP `/mcp` on the same port.
+
+The default two-port layout is covered by test_mcp_protocol/test_web; these tests pin the opt-in
+`port == mcp_port` mode and its safety interlock.
+"""
+import asyncio
+import subprocess
+import sys
+
+import httpx
+import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+from conftest import free_port
+from mcp_browser_agent.config import Settings
+from mcp_browser_agent.mcp_http import mixed_shared_access_error, shared_port
+from mcp_browser_agent.runtime import Runtime
+
+TOKEN = "proto-token-123456"
+
+
+def _args(home, port):
+    return ["-m", "mcp_browser_agent", "serve", "--home", home, "--port", str(port), "--mcp-port", str(port),
+            "--transport", "streamable-http", "--allow-localhost", "--trusted", "--trusted-scope", "127.0.0.1"]
+
+
+def _env():
+    import os
+    return {**os.environ, "MBA_TOKEN": TOKEN}
+
+
+def test_shared_port_detection_and_open_access_interlock(tmp_path):
+    s = Settings(home=str(tmp_path), port=8766, mcp_port=8766, transport="streamable-http")
+    assert shared_port(s)
+    assert mixed_shared_access_error(s, external_access=False) is None
+    assert mixed_shared_access_error(s, external_access=True) is None          # no live tunnel -> allowed
+
+    s.tunnel_live = True
+    msg = mixed_shared_access_error(s, external_access=True)
+    assert msg and "--allow-open-shared-mcp" in msg and "two different ports" in msg
+    s.allow_open_shared_mcp = True
+    assert mixed_shared_access_error(s, external_access=True) is None
+
+    s.port, s.mcp_port = 8765, 8766
+    assert not shared_port(s)
+    assert mixed_shared_access_error(s, external_access=True) is None
+
+    s.transport = "stdio"
+    s.port = s.mcp_port = 8766
+    assert not shared_port(s)
+
+
+async def test_live_tunnel_refuses_open_shared_port(tmp_path):
+    s = Settings(home=str(tmp_path), port=8766, mcp_port=8766, transport="streamable-http",
+                 addons=["external-access", "cloudflare-tunnel"])
+    rt = Runtime(s)
+    with pytest.raises(ValueError, match="token-free"):
+        await rt.tunnel.start(target="live")
+    s.allow_open_shared_mcp = True
+    # the explicit opt-in gets past the interlock (the fake/missing cloudflared then fails later, which is fine)
+    assert mixed_shared_access_error(s, True, True) is None
+
+
+async def test_external_access_refused_while_shared_live_tunnel_runs(tmp_path):
+    s = Settings(home=str(tmp_path), port=8766, mcp_port=8766, transport="streamable-http",
+                 addons=["cloudflare-tunnel"])
+    rt = Runtime(s)
+    rt.tunnel.get("live").url = "https://fake-live.trycloudflare.com"
+    with pytest.raises(ValueError, match="token-free"):
+        rt.addons.install("external-access")
+    assert not rt.addons.installed("external-access")
+    rt.settings.allow_open_shared_mcp = True
+    rt.addons.install("external-access")
+    assert rt.addons.installed("external-access")
+
+
+async def test_one_port_serves_live_view_and_mcp(home, site):
+    """One uvicorn listener: `/healthz` + authenticated live view + real MCP client on `/mcp`."""
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([sys.executable, *_args(home, port)], env=_env(),
+                            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(150):
+            try:
+                async with httpx.AsyncClient() as c:
+                    if (await c.get(base + "/healthz")).status_code == 200:
+                        break
+            except httpx.TransportError:
+                await asyncio.sleep(0.3)
+        async with httpx.AsyncClient() as c:
+            assert (await c.get(base + "/healthz")).json() == {"ok": True}
+            assert (await c.get(base + "/api/state")).status_code == 401             # live-view auth still applies
+            assert (await c.post(base + "/mcp", json={})).status_code == 401          # MCP bearer required
+            assert (await c.post(base + "/mcp", json={}, headers={"Authorization": "Bearer wrong"})).status_code == 401
+            assert (await c.post(base + "/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}",
+                                                                  "Origin": "https://evil.test"})).status_code == 401
+            assert (await c.post(base + "/mcp", json={}, headers={"Authorization": f"Bearer {TOKEN}",
+                                                                  "Host": "evil.test"})).status_code == 401
+        async with streamablehttp_client(f"{base}/mcp", headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                assert "navigate" in {t.name for t in (await s.list_tools()).tools}
+                res = await s.call_tool("navigate", {"url": site})
+                assert not res.isError, res
+    finally:
+        proc.terminate()
+        proc.wait(10)

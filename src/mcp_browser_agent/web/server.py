@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+from contextlib import asynccontextmanager
 import hmac
 import io
 import json
@@ -98,8 +99,9 @@ def allowed_hosts(rt: Runtime, port: int) -> set[str]:
 class Guard:
     """Pure-ASGI middleware: Host allow-list, Origin check, rate limit, security headers."""
 
-    def __init__(self, app, rt: Runtime, auth: Auth, port: int, tls: bool):
+    def __init__(self, app, rt: Runtime, auth: Auth, port: int, tls: bool, mcp_route: bool = False):
         self.app, self.rt, self.auth, self.tls = app, rt, auth, tls
+        self.mcp_route = mcp_route
         self.hosts = allowed_hosts(rt, port)
         scheme = "https" if tls else "http"
         self.origins = {f"{scheme}://{h}" for h in self.hosts} | set(rt.settings.allowed_origins)
@@ -113,6 +115,11 @@ class Guard:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        path = scope.get("path") or ""
+        if self.mcp_route and (path == "/mcp" or path.startswith("/mcp/")):
+            # Shared-port mode: the MCP transport has its own BearerGuard (token/Origin/Host/rate limit).
+            # The browser CSRF rule must not apply here: MCP clients are not browsers and send no Origin.
             return await self.app(scope, receive, send)
         hdr = {k.decode().lower(): v.decode("latin1") for k, v in scope["headers"]}
         ip = (scope.get("client") or ("?", 0))[0]
@@ -146,7 +153,13 @@ class Guard:
         await self.app(scope, receive, send_h)
 
 
-def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
+def create_app(rt: Runtime, auth: Auth, port: int, tls: bool, mcp_app=None, mcp_lifespan=None) -> Starlette:
+    """Build the live-view app.
+
+    With `mcp_app` (shared-port mode) `/mcp` is served by the same listener; `mcp_lifespan` is the MCP session-manager
+    context manager that must run for the lifetime of the app. With separate ports both stay None and `mcp_http.run_http`
+    keeps the current behaviour.
+    """
     def authed(request) -> bool:
         return auth.valid(request.cookies.get(COOKIE))
 
@@ -556,5 +569,16 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool) -> Starlette:
         Route("/api/uploads/raw/{name}", upload_raw),
         WebSocketRoute("/ws", ws),
     ]
-    app = Starlette(routes=routes)
-    return Guard(app, rt, auth, port, tls)  # type: ignore[return-value]
+    if mcp_app is not None:
+        routes.append(Route("/mcp", endpoint=mcp_app))
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if mcp_lifespan is None:
+            yield
+        else:
+            async with mcp_lifespan():
+                yield
+
+    app = Starlette(routes=routes, lifespan=lifespan)
+    return Guard(app, rt, auth, port, tls, mcp_route=mcp_app is not None)  # type: ignore[return-value]

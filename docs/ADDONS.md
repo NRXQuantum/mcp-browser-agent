@@ -69,8 +69,11 @@ mcp-browser-agent-termux --tunnel
 ```
 
 The public MCP URL is `https://<random>.trycloudflare.com/mcp`. It uses the bearer token by default, or no token if
-`external-access` is also installed. The **MCP tunnel does not serve the live view** — the MCP app only exposes `/mcp`
-(so `/` returns 404 there by design).
+`external-access` is also installed. With the default **two different ports** the **MCP tunnel does not serve the live
+view** — the MCP app only exposes `/mcp` (so `/` returns 404 there by design). If `port` and `mcp_port` are the same,
+one listener serves both and either tunnel URL works for `/` and `/mcp`; see “One port for both services” in the README.
+Token-free access on a shared port is refused together with `--tunnel-live` unless you opt in with
+`--allow-open-shared-mcp`.
 
 ### Expose the live view (explicit opt-in, separate tunnel)
 

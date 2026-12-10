@@ -99,7 +99,35 @@ mcp-browser-agent serve --port 9000
 MBA_PORT=9000 mcp-browser-agent serve
 echo "port: 9000" > config.yaml && mcp-browser-agent serve --config config.yaml   # see config.example.yaml
 ```
-Precedence: defaults < config file < `MBA_*` env < CLI flags. MCP-over-HTTP port: `--mcp-port`.
+Precedence: defaults < config file < `MBA_*` env < CLI flags. MCP-over-HTTP port: `--mcp-port`. Give both ports the **same** value to serve the live view and MCP from one listener — see the next section.
+
+### One port for both services (optional)
+The MCP endpoint and the live view normally use two ports (`port: 8765`, `mcp_port: 8766`). Set both to the same value
+(config, `--port X --mcp-port X`, or `MBA_PORT=X MBA_MCP_PORT=X`) and the server starts **one** uvicorn listener:
+`/` is the live view and `/mcp` is streamable-HTTP MCP. No second bind is attempted.
+```bash
+mcp-browser-agent serve --transport streamable-http --port 8766 --mcp-port 8766
+# -> live view http://127.0.0.1:8766/   +   MCP http://127.0.0.1:8766/mcp
+```
+```yaml
+# config.yaml
+transport: streamable-http
+port: 8766
+mcp_port: 8766
+```
+What stays true in shared mode: `/mcp` keeps its bearer-token check (unless `external-access`), Host allow-list,
+`Origin` rejection, rate limit and audit entries. The live-view CSRF rule is skipped only for `/mcp` because MCP
+clients are not browsers. `/mcp` also rejects direct non-loopback clients, so binding the live view to `0.0.0.0`
+does not publish MCP on the LAN (a Cloudflare tunnel still works: cloudflared connects from `127.0.0.1`).
+
+Safety interlock: if `external-access` is installed **and** `--tunnel-live` is enabled, the live-view tunnel would make
+`/mcp` token-free on a public URL. The server refuses to start and asks you to use two different ports; pass
+`--allow-open-shared-mcp` only if you accept that risk. The same check runs for a normal `serve` command and for the
+Termux launcher, which no longer injects `--port/--mcp-port` defaults so `config.yaml` can select the shared setup.
+
+Because shared mode reuses the live-view listener, `host`, TLS (`--tls-cert/--tls-key`), `allowed_hosts`,
+`allowed_origins` and `rate_limit_per_min` apply to both surfaces; the live view still needs its token/password and
+`/mcp` still needs its bearer token (unless `external-access`).
 
 ### Configuration file, environment and flags
 The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.2.0 example:
@@ -202,7 +230,7 @@ mcp-browser-agent tunnel                                                       #
 mcp-browser-agent tunnel --live                                                # separate live-view tunnel
 mcp-browser-agent tunnel --port 9124 --live --print-command                    # inspect the exact argv
 ```
-The public MCP URL is `https://<random>.trycloudflare.com/mcp`; it still uses the bearer token unless `external-access` is also installed. `--tunnel` implies `--transport streamable-http` and the `cloudflare-tunnel` add-on. The MCP tunnel serves **only** `/mcp` — `/` on that hostname is 404 by design.
+The public MCP URL is `https://<random>.trycloudflare.com/mcp`; it still uses the bearer token unless `external-access` is also installed. `--tunnel` implies `--transport streamable-http` and the `cloudflare-tunnel` add-on. With the default **two different ports** the MCP tunnel serves **only** `/mcp` (so `/` on that hostname is 404 by design). If you gave the live view and MCP the **same port** (see “One port for both services”), a single tunnel covers both: the MCP URL is `<tunnel>/mcp` and the live view is `<tunnel>/` (same for the live-view tunnel).
 
 Publishing the authenticated live view is a separate, explicit opt-in (`--tunnel-live`, `tunnel --live`, or **Add-ons → Publish live view**). It starts a second tunnel to the live-view port. Sign-in, Host/Origin checks, rate limiting and CSP stay enforced; the tunnel's own Origin is accepted only while it runs. Prefer an SSH tunnel where possible. A TLS live-view bind is refused with a clear error; use SSH there.
 
@@ -262,7 +290,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, sub-resource redirect hops (top-level navigations are re-validated), pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **136 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **140 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, upload sniffing (media/PDF/text only, mismatched or active content rejected), sinkhole/tracker block grouping (top-level and LAN blocks stay visible), config precedence, CLI loopback flags, no-shell check.
 * 25 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, human-file attach to a label/form/file input or a real CDP drag-and-drop zone, session save/restore masking & path containment, script guard, prompt-injection fencing, all built-in tools on and disable/re-enable flow, and screen recording (fixed clip + start/stop, element/region capture, custom fps/bitrate/scale, storyboard and `video_frames` range, validation).
 * 12 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, human uploads (auth, type/size/quota limits, traversal flattening, image preview, human-only delete), WebSocket auth + frames/cursor/click events, shared input, human touch holding new agent actions until release, and a **real-browser UI test** (fragment login, watch, shared click/typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.

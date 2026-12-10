@@ -3,7 +3,11 @@
 host: 127.0.0.1          # live-view bind address. Non-loopback => TLS (self-signed) is forced.
 port: 8765               # live-view port  (CLI --port, env MBA_PORT)
 transport: stdio         # stdio | streamable-http
-mcp_port: 8766           # only for streamable-http (always bound to 127.0.0.1, bearer token required)
+mcp_port: 8766           # streamable-http port; same value as port = ONE listener for live view + /mcp
+# Shared-port mode (port == mcp_port) keeps bearer/Host/Origin/rate-limit on /mcp and rejects direct LAN clients.
+# With external-access + tunnel_live the public live-view URL would also be token-free MCP, so startup refuses
+# unless you explicitly accept it:
+allow_open_shared_mcp: false
 mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit opt-in)
 trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
 headless: true

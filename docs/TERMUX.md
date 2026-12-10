@@ -108,9 +108,12 @@ That single command:
 4. **stops both together** — Ctrl+C, closing the terminal, the agent
    exiting, or Chromium dying all tear down the other side.
 
-Default transport is **streamable-http** on `127.0.0.1:8766` (bearer
-token = the token in the live-view URL), because there is no MCP client
-on stdin in a plain terminal. Use `--transport stdio` when an MCP client
+Default transport is **streamable-http**; the live view uses `127.0.0.1:8765`
+and the MCP endpoint `127.0.0.1:8766` unless `config.yaml`/flags say otherwise
+(bearer token = the token in the live-view URL), because there is no MCP client
+on stdin in a plain terminal. Setting **both ports to the same value** in
+`config.yaml` (or `--port N --mcp-port N`) makes one listener serve the live
+view at `/` and MCP at `/mcp`. Use `--transport stdio` when an MCP client
 launches the command.
 
 Handy options (everything else is passed to `serve`):
@@ -124,6 +127,7 @@ mcp-browser-agent-termux --tunnel --tunnel-live # public MCP + authenticated liv
 mcp-browser-agent-termux --fresh-profile        # clean throw-away Chromium profile
 mcp-browser-agent-termux --trusted              # FULL CONTROL (opt-in)
 mcp-browser-agent-termux --port 8765 --mcp-port 8766
+mcp-browser-agent-termux --port 8766 --mcp-port 8766   # one shared listener (live view + /mcp)
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222
 mcp-browser-agent-termux --no-browser --cdp-url http://127.0.0.1:9222 --use-existing-context  # reuse its profile/cookies
 mcp-browser-agent-termux --transport stdio
@@ -189,9 +193,11 @@ mcp-browser-agent-termux --tunnel --tunnel-live
 ```
 
 The public live view still requires the live-view token/password sign-in and
-accepts only its own Origin while the tunnel runs. Never expose port 8765
-publicly without TLS (binding to a non-loopback host forces a self-signed
-certificate; add `--allowed-host` for the proxy hostname).
+accepts only its own Origin while the tunnel runs. If both ports are the same,
+that URL also serves `/mcp`; token-free MCP (`external-access`) plus
+`--tunnel-live` is refused unless you pass `--allow-open-shared-mcp`. Never
+expose the live-view port publicly without TLS (binding to a non-loopback host
+forces a self-signed certificate; add `--allowed-host` for the proxy hostname).
 
 ## Autostart with Termux:Boot (optional)
 

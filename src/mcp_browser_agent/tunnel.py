@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .config import mixed_shared_access_error
+
 URL_RE = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 RELEASE = "https://github.com/cloudflare/cloudflared/releases/latest/download/"
 TARGETS = ("mcp", "live")
@@ -136,8 +138,10 @@ class _Tunnel:
 
     def public(self) -> dict[str, Any]:
         base = self.url
+        s = self.rt.settings
+        shared = s.transport == "streamable-http" and int(s.port) == int(s.mcp_port)
         return {"target": self.target, "status": self.status, "url": base,
-                "mcp_url": (base + "/mcp") if base and self.target == "mcp" else None,
+                "mcp_url": (base + "/mcp") if base and (self.target == "mcp" or shared) else None,
                 "live_url": base if self.target == "live" else None, "error": self.error, "port": self.port,
                 "command": " ".join(tunnel_command("cloudflared", self.port)),
                 "binary": find_binary(self.rt.settings.home, self.rt.settings.cloudflared_path),
@@ -152,6 +156,10 @@ class _Tunnel:
         if self.target == "mcp" and self.rt.settings.transport != "streamable-http":
             raise ValueError("the MCP tunnel publishes the MCP HTTP endpoint: start the server with --transport streamable-http")
         s = self.rt.settings
+        if self.target == "live":
+            err = mixed_shared_access_error(s, self.rt.addons.installed("external-access"), True)
+            if err:
+                raise ValueError(err)
         if self.target == "live" and s.tls_enabled:
             raise ValueError("the live-view tunnel connects to http://127.0.0.1; this server uses TLS on the live view. "
                              "Use an SSH tunnel, or keep the live view on loopback with plain HTTP")
@@ -270,7 +278,7 @@ class TunnelManager:
     def public(self) -> dict[str, Any]:
         mcp = self._tunnels["mcp"].public()
         live = self._tunnels["live"].public()
-        return {**mcp, "mcp_url": mcp.get("mcp_url"), "live_url": live.get("live_url"),
+        return {**mcp, "mcp_url": mcp.get("mcp_url") or live.get("mcp_url"), "live_url": live.get("live_url"),
                 "targets": {"mcp": mcp, "live": live}}
 
     def get(self, target: str = "mcp") -> _Tunnel:
