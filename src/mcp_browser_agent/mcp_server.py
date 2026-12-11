@@ -6,6 +6,11 @@ import weakref
 
 from mcp.server.fastmcp import Context, FastMCP
 
+try:                                              # newer MCP releases validate Host/Origin themselves
+    from mcp.server.transport_security import TransportSecuritySettings
+except ImportError:                               # older mcp (>=1.9): no such layer, nothing to hand over
+    TransportSecuritySettings = None
+
 from .plugins import ToolSpec
 from .runtime import Runtime, ToolError
 
@@ -21,9 +26,17 @@ INSTRUCTIONS = """Browser-control server. Rules you must follow:
 
 
 class McpBridge:
-    def __init__(self, rt: Runtime, host: str = "127.0.0.1", port: int = 8766):
+    def __init__(self, rt: Runtime, host: str = "127.0.0.1", port: int = 8766, allow_remote_mcp: bool = False):
         self.rt = rt
-        self.mcp = FastMCP("mcp-browser-agent", instructions=INSTRUCTIONS, host=host, port=port)
+        # FastMCP auto-enables its own DNS-rebinding Host/Origin check for loopback hosts. Behind a reverse
+        # proxy (allow_remote_mcp) the forwarded Host is unknown in advance and our BearerGuard already enforces
+        # the bearer token and rejects every browser Origin, so hand that check to the guard instead of 421-ing.
+        # Guarded by inspect so older mcp releases (which lack the layer/kwarg) keep working unchanged.
+        kwargs: dict = {"instructions": INSTRUCTIONS, "host": host, "port": port}
+        if (allow_remote_mcp and TransportSecuritySettings is not None
+                and "transport_security" in inspect.signature(FastMCP.__init__).parameters):
+            kwargs["transport_security"] = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        self.mcp = FastMCP("mcp-browser-agent", **kwargs)
         self.registered: dict[str, str] = {}   # name -> signature fingerprint
         self.sessions: "weakref.WeakSet" = weakref.WeakSet()
         rt.on_tools_changed = self.sync

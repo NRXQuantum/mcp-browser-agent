@@ -8,6 +8,10 @@ mcp_port: 8766           # streamable-http port; same value as port = ONE listen
 # With external-access + tunnel_live the public live-view URL would also be token-free MCP, so startup refuses
 # unless you explicitly accept it:
 allow_open_shared_mcp: false
+# Reverse proxy (Render/Fly/nginx) terminates TLS and connects from its own address with its public Host header.
+# Enable this so /mcp accepts those peers; the bearer token and the browser-Origin rejection stay enforced.
+# Requires a shared port (port == mcp_port) and normally insecure_http_remote: true (proxy -> app is plain HTTP).
+allow_remote_mcp: false
 mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit opt-in)
 trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
 headless: true

@@ -185,6 +185,8 @@ On by default. The live view watches for visible reCAPTCHA, hCaptcha, Cloudflare
 ### Remote access (VPS)
 Keep `127.0.0.1` and tunnel: `ssh -L 8765:127.0.0.1:8765 user@server`, then open `http://localhost:8765/#token=…`. Binding to another interface forces TLS with a generated self-signed certificate (or pass `--tls-cert/--tls-key`); you must also add `--allowed-host name:port` for the Host header. Plain HTTP on a non-loopback host needs `--insecure-http-remote` (don't).
 
+For a hosted platform or reverse proxy that terminates TLS (Render, Fly.io, nginx in another container), see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): `allow_remote_mcp` lets the shared port accept the proxy's non-loopback peer and forwarded `Host`, while the bearer token and the browser-`Origin` rejection stay enforced.
+
 ### Add-ons: token-free MCP, runtime Full Control and one-click public URL
 Add-ons are separate capability switches only **you** can install — the agent has no tool that can list, install or remove them. Install only the ones you need:
 
@@ -291,7 +293,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, sub-resource redirect hops (top-level navigations are re-validated), pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **144 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **146 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, upload sniffing (media/PDF/text only, mismatched or active content rejected), sinkhole/tracker block grouping (top-level and LAN blocks stay visible), config precedence, CLI loopback flags, no-shell check.
 * 25 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, human-file attach to a label/form/file input or a real CDP drag-and-drop zone, session save/restore masking & path containment, script guard, prompt-injection fencing, all built-in tools on and disable/re-enable flow, and screen recording (fixed clip + start/stop, element/region capture, custom fps/bitrate/scale, storyboard and `video_frames` range, validation).
 * 12 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, human uploads (auth, type/size/quota limits, traversal flattening, image preview, human-only delete), WebSocket auth + frames/cursor/click events, shared input, human touch holding new agent actions until release, and a **real-browser UI test** (fragment login, watch, shared click/typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.

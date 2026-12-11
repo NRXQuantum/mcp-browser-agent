@@ -81,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="ALSO publish the authenticated live view (separate tunnel; still requires the live-view sign-in)")
     s.add_argument("--allow-open-shared-mcp", dest="allow_open_shared_mcp", action="store_const", const=True, default=None,
                    help="DANGEROUS: with --tunnel-live + external-access, allow token-free MCP on a shared live-view port")
+    s.add_argument("--allow-remote-mcp", dest="allow_remote_mcp", action="store_const", const=True, default=None,
+                   help="shared port behind a reverse proxy (e.g. Render): accept /mcp from non-loopback peers and "
+                        "their forwarded Host. Bearer token and the Origin rejection stay on")
     s.add_argument("--persist-token", dest="persist_token", action="store_const", const=True, default=None,
                    help="keep one stable live-view token across restarts (<home>/token)")
     t = sub.add_parser("tools", help="list tools"); add_common(t)
@@ -108,7 +111,8 @@ def settings_from(args):
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
                                                "use_existing_context",
-                                               "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "persist_token")}
+                                               "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "allow_remote_mcp",
+                                               "persist_token")}
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"
     if getattr(args, "trusted_scope", None):
@@ -205,6 +209,9 @@ async def serve(args) -> None:
     if error:
         log(f"  [!] {error}")
         raise SystemExit(2)
+    if settings.allow_remote_mcp and not shared:
+        log("  [!] allow_remote_mcp is meant for the shared port (port == mcp_port): a separate MCP port stays bound "
+            "to 127.0.0.1, so a reverse proxy cannot reach it. Set both ports to the same value.")
     stable = settings.persist_token or rt.addons.installed("external-access")
     token = settings.token or os.environ.get("MBA_TOKEN") or (load_or_create_token(settings.home) if stable else new_token())
     password = settings.password or os.environ.get("MBA_PASSWORD")
@@ -218,13 +225,14 @@ async def serve(args) -> None:
     tls = bool(cert and key)
     bm = BrowserManager(rt)
     await bm.start()
-    bridge = McpBridge(rt, settings.host if settings.is_loopback_bind else "127.0.0.1", settings.mcp_port)
+    bridge = McpBridge(rt, settings.host if settings.is_loopback_bind else "127.0.0.1", settings.mcp_port,
+                       allow_remote_mcp=settings.allow_remote_mcp)
     bridge.sync()
     auth = Auth(token, password)
     mcp_app = mcp_lifespan = None
     if shared:
         mcp_app, mcp_lifespan = shared_endpoint(bridge, auth, settings, rt,
-                                                loopback_only=not settings.is_loopback_bind)
+                                                loopback_only=not settings.is_loopback_bind and not settings.allow_remote_mcp)
     app = create_app(rt, auth, settings.port, tls, mcp_app=mcp_app, mcp_lifespan=mcp_lifespan)
     cfg = uvicorn.Config(app, host=settings.host, port=settings.port, log_level="warning", ssl_certfile=cert, ssl_keyfile=key,
                          ws_max_size=1 << 20, server_header=False)

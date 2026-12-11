@@ -70,6 +70,8 @@ class Settings:
     tunnel: bool = False                 # start the MCP Cloudflare quick tunnel together with the server
     tunnel_live: bool = False            # ALSO publish the authenticated live view (separate, opt-in tunnel)
     allow_open_shared_mcp: bool = False  # DANGEROUS: token-free MCP on a shared port even with --tunnel-live
+    allow_remote_mcp: bool = False       # shared port behind a reverse proxy (Render/Fly/nginx): accept /mcp from
+                                         # non-loopback peers and their forwarded Host; bearer + Origin rules stay on
     cloudflared_path: str | None = None  # custom cloudflared binary
     persist_token: bool = False          # keep one stable live-view token across restarts (stored 0600 in <home>/token)
     # --- tools / plugins / downloads -----------------------------------------------------
@@ -150,11 +152,20 @@ def mixed_shared_access_error(settings: Settings, external_access: bool, live_re
 
     `external-access` removes the bearer requirement. A live-view tunnel publishes the whole shared port, including
     `/mcp`, so unless the human explicitly opts in we stop before opening it and suggest separate ports.
+    `allow_remote_mcp` (reverse proxy such as Render) exposes `/mcp` to every non-loopback peer, so it is refused
+    while the endpoint is token-free for the same reason.
     `live_requested` defaults to the startup flag (`tunnel_live`); runtime callers pass whether a live tunnel is
     already running / is being started.
     """
     if not shared_port(settings):
         return None
+    if external_access and settings.allow_remote_mcp and not settings.allow_open_shared_mcp:
+        return (
+            "refusing: allow_remote_mcp exposes /mcp to non-loopback peers, and the external-access add-on makes "
+            "/mcp token-free, so anyone who knows the URL could drive the browser. Remove external-access, keep the "
+            "bearer token (MBA_TOKEN), or set allow_open_shared_mcp / pass --allow-open-shared-mcp if you really "
+            "accept that risk."
+        )
     live = settings.tunnel_live if live_requested is None else live_requested
     if external_access and live and not settings.allow_open_shared_mcp:
         return (
@@ -169,7 +180,7 @@ def mixed_shared_access_error(settings: Settings, external_access: bool, live_re
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
           "use_existing_context", "human_verification", "tunnel", "tunnel_live", "allow_open_shared_mcp",
-          "persist_token", "search_fallback", "tools_default_on"}
+          "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "nav_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
 

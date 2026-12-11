@@ -14,15 +14,17 @@ from mcp.client.streamable_http import streamablehttp_client
 
 from conftest import free_port
 from mcp_browser_agent.config import Settings
-from mcp_browser_agent.mcp_http import mixed_shared_access_error, shared_port
+from mcp_browser_agent.mcp_http import BearerGuard, mixed_shared_access_error, shared_port
 from mcp_browser_agent.runtime import Runtime
+from mcp_browser_agent.web.server import Auth
 
 TOKEN = "proto-token-123456"
 
 
-def _args(home, port):
+def _args(home, port, *extra):
     return ["-m", "mcp_browser_agent", "serve", "--home", home, "--port", str(port), "--mcp-port", str(port),
-            "--transport", "streamable-http", "--allow-localhost", "--trusted", "--trusted-scope", "127.0.0.1"]
+            "--transport", "streamable-http", "--allow-localhost", "--trusted", "--trusted-scope", "127.0.0.1",
+            *extra]
 
 
 def _env():
@@ -42,6 +44,17 @@ def test_shared_port_detection_and_open_access_interlock(tmp_path):
     s.allow_open_shared_mcp = True
     assert mixed_shared_access_error(s, external_access=True) is None
 
+    # Reverse-proxy opt-in exposes /mcp to non-loopback peers; token-free MCP is refused for the same reason.
+    s.allow_open_shared_mcp = False
+    s.tunnel_live = False
+    s.allow_remote_mcp = True
+    msg = mixed_shared_access_error(s, external_access=True)
+    assert msg and "--allow-open-shared-mcp" in msg and "token-free" in msg
+    s.allow_open_shared_mcp = True
+    assert mixed_shared_access_error(s, external_access=True) is None
+    s.allow_open_shared_mcp = False
+    s.allow_remote_mcp = False
+
     s.port, s.mcp_port = 8765, 8766
     assert not shared_port(s)
     assert mixed_shared_access_error(s, external_access=True) is None
@@ -49,6 +62,50 @@ def test_shared_port_detection_and_open_access_interlock(tmp_path):
     s.transport = "stdio"
     s.port = s.mcp_port = 8766
     assert not shared_port(s)
+
+
+async def _ok_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def _scope(*, ip="10.0.0.5", host="app.onrender.com", origin=None, auth=f"Bearer {TOKEN}"):
+    headers = [(b"host", host.encode())]
+    if origin:
+        headers.append((b"origin", origin.encode()))
+    if auth is not None:
+        headers.append((b"authorization", auth.encode()))
+    return {"type": "http", "method": "POST", "path": "/mcp", "headers": headers, "client": (ip, 1234)}
+
+
+async def _status(guard, scope):
+    got = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            got.append(msg["status"])
+
+    await guard(scope, receive, send)
+    return got[0]
+
+
+async def test_remote_mcp_guard_for_reverse_proxy():
+    auth = Auth(TOKEN, None)
+    # Default: a shared listener bound to 0.0.0.0 still refuses non-loopback peers (LAN/tunnel safety).
+    assert await _status(BearerGuard(_ok_app, auth, 8766, loopback_only=True), _scope()) == 401
+    assert await _status(BearerGuard(_ok_app, auth, 8766, loopback_only=True),
+                         _scope(ip="127.0.0.1")) == 401          # unknown forwarded Host still rejected
+    assert await _status(BearerGuard(_ok_app, auth, 8766, loopback_only=True),
+                         _scope(ip="127.0.0.1", host="localhost:8766")) == 200
+    # Reverse-proxy opt-in: proxy peer + forwarded Host allowed; bearer token and Origin rejection stay on.
+    guard = BearerGuard(_ok_app, auth, 8766, loopback_only=False, trust_proxy_host=True)
+    assert await _status(guard, _scope()) == 200
+    assert await _status(guard, _scope(auth=None)) == 401
+    assert await _status(guard, _scope(auth="Bearer wrong")) == 401
+    assert await _status(guard, _scope(origin="https://evil.test")) == 401
 
 
 async def test_live_tunnel_refuses_open_shared_port(tmp_path):
@@ -118,6 +175,46 @@ async def test_one_port_serves_live_view_and_mcp(home, site):
                 assert "navigate" in {t.name for t in (await s.list_tools()).tools}
                 res = await s.call_tool("navigate", {"url": site})
                 assert not res.isError, res
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+async def test_shared_port_accepts_reverse_proxy_host_with_flag(home):
+    """`allow_remote_mcp`: the proxy's forwarded Host passes FastMCP's rebinding check and our BearerGuard.
+
+    A proxy connects from a non-loopback address with its public Host; both layers reject that by default
+    (421 "Invalid Host header" from the MCP SDK, 401 from BearerGuard). The opt-in lifts exactly those two,
+    while the bearer token and the browser-Origin rejection stay enforced.
+    """
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                       "clientInfo": {"name": "proxy-test", "version": "0"}}}
+    accept = "application/json, text/event-stream"
+    proc = subprocess.Popen([sys.executable, *_args(home, port, "--allow-remote-mcp")], env=_env(),
+                            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(150):
+            try:
+                async with httpx.AsyncClient() as c:
+                    if (await c.get(base + "/healthz")).status_code == 200:
+                        break
+            except httpx.TransportError:
+                await asyncio.sleep(0.3)
+        async with httpx.AsyncClient() as c:
+            good = {"Host": "app.example.com", "Authorization": f"Bearer {TOKEN}", "Accept": accept}
+            r = await c.post(base + "/mcp", json=init, headers=good)
+            assert r.status_code == 200, r.text
+            # authentication is not relaxed: no token / wrong token are still refused
+            r = await c.post(base + "/mcp", json=init, headers={"Host": "app.example.com", "Accept": accept})
+            assert r.status_code == 401
+            r = await c.post(base + "/mcp", json=init, headers={**good, "Authorization": "Bearer wrong"})
+            assert r.status_code == 401
+            # a browser page (Origin) is still refused, so DNS rebinding / drive-by stays out
+            r = await c.post(base + "/mcp", json=init, headers={**good, "Origin": "https://evil.test"})
+            assert r.status_code == 401
     finally:
         proc.terminate()
         proc.wait(10)

@@ -78,6 +78,8 @@ def test_cli_loopback_default_and_opt_out(tmp_path):
     assert not settings_from(build_parser().parse_args(base + ["--no-localhost"])).allow_localhost
     assert settings_from(build_parser().parse_args(base + ["--allow-localhost"])).allow_localhost
     assert not settings_from(build_parser().parse_args(base)).use_existing_context
+    assert not settings_from(build_parser().parse_args(base)).allow_remote_mcp
+    assert settings_from(build_parser().parse_args(base + ["--allow-remote-mcp"])).allow_remote_mcp
     reused = settings_from(build_parser().parse_args(
         base + ["--cdp-url", "http://127.0.0.1:9222", "--use-existing-context"]))
     assert reused.use_existing_context and reused.cdp_url.endswith(":9222")
@@ -168,11 +170,12 @@ def test_blocked_event_groups_sinkholed_subresources_only():
 
 def test_config_precedence(tmp_path, monkeypatch):
     f = tmp_path / "c.yaml"
-    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\nnav_timeout_ms: 45000\n")
+    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\nnav_timeout_ms: 45000\nallow_remote_mcp: true\n")
     monkeypatch.setenv("MBA_PORT", "2222")
     s = load_settings(str(f), {"port": 3333})
     assert s.port == 3333 and s.enabled_tools == ["cookies"]
     assert s.nav_timeout_ms == 45000 and s.page_timeout_ms == 45000
+    assert load_settings(str(f)).allow_remote_mcp is True
     assert load_settings(str(f)).port == 2222
     monkeypatch.delenv("MBA_PORT")
     assert load_settings(str(f)).port == 1111

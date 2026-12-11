@@ -13,7 +13,9 @@ Shared-port mode (`port == mcp_port`, `transport: streamable-http`): the live-vi
 from ONE uvicorn listener (no second bind). `shared_endpoint()` returns the guarded ASGI endpoint plus the MCP session
 manager lifespan for `web.server.create_app`. In that mode the endpoint also rejects non-loopback clients directly, so
 binding the live view to 0.0.0.0 does not expose MCP on the LAN (a tunnel still works: cloudflared connects from
-127.0.0.1). See `mixed_shared_access_error()` for the token-free + live-tunnel guard.
+127.0.0.1). A reverse proxy (Render/Fly/nginx) connects from its own address and forwards its public Host header, so
+`allow_remote_mcp` lifts those two checks for an explicit opt-in; the bearer token and Origin rejection still apply.
+See `mixed_shared_access_error()` for the token-free + live-tunnel guard.
 """
 from __future__ import annotations
 
@@ -27,18 +29,23 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
 
 class BearerGuard:
     def __init__(self, app, auth, port: int, open_access=lambda: False, extra_hosts=(), per_min: int = 600,
-                 loopback_only: bool = False):
+                 loopback_only: bool = False, trust_proxy_host: bool = False):
         self.app, self.auth, self.open_access = app, auth, open_access
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"} | {h.lower() for h in extra_hosts}
         self.limiter = RateLimiter(per_min)
         self.loopback_only = loopback_only
+        self.trust_proxy_host = trust_proxy_host
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             h = {k.decode().lower(): v.decode("latin1") for k, v in scope["headers"]}
             opened = bool(self.open_access())
             ip = (scope.get("client") or ("?", 0))[0]
-            ok = h.get("host", "").lower() in self.hosts and "origin" not in h
+            # trust_proxy_host (allow_remote_mcp): a reverse proxy forwards its public Host. The Host allow-list
+            # cannot know that name in advance, so accept it; Origin rejection still stops browser/DNS-rebinding
+            # requests and the bearer token is still required unless external-access opened the endpoint.
+            host_ok = self.trust_proxy_host or h.get("host", "").lower() in self.hosts
+            ok = host_ok and "origin" not in h
             if ok and self.loopback_only:
                 # Shared port: the live view may bind 0.0.0.0, but MCP stays local (tunnels arrive from 127.0.0.1).
                 ok = ip in _LOOPBACK
@@ -61,13 +68,15 @@ def shared_endpoint(bridge, auth, settings, rt=None, loopback_only: bool = False
         endpoint = mcp_app.routes[0].endpoint
     open_access = (lambda: rt.addons.installed("external-access")) if rt is not None else (lambda: False)
     guarded = BearerGuard(endpoint, auth, settings.mcp_port, open_access, settings.allowed_hosts,
-                          settings.rate_limit_per_min, loopback_only=loopback_only)
+                          settings.rate_limit_per_min, loopback_only=loopback_only,
+                          trust_proxy_host=settings.allow_remote_mcp)
     return guarded, bridge.mcp.session_manager.run
 
 
 async def run_http(bridge, auth, settings, rt=None) -> None:
     app = bridge.mcp.streamable_http_app()
     open_access = (lambda: rt.addons.installed("external-access")) if rt is not None else (lambda: False)
-    guarded = BearerGuard(app, auth, settings.mcp_port, open_access, settings.allowed_hosts, settings.rate_limit_per_min)
+    guarded = BearerGuard(app, auth, settings.mcp_port, open_access, settings.allowed_hosts,
+                          settings.rate_limit_per_min, trust_proxy_host=settings.allow_remote_mcp)
     cfg = uvicorn.Config(guarded, host="127.0.0.1", port=settings.mcp_port, log_level="warning", server_header=False)
     await uvicorn.Server(cfg).serve()
