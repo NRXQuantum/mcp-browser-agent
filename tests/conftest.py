@@ -59,6 +59,9 @@ class Site(http.server.BaseHTTPRequestHandler):
 <select id=sel><option value=a>A</option><option value=b>B</option></select><label><input type=checkbox id=chk>c</label></body></html>""")
         elif p == "/page2":
             self._send(b"<html><title>Two</title><body><h2>Second page</h2></body></html>")
+        elif p == "/color":
+            self._send(b'<html><title>Color</title><body style="margin:0;background:#123456">'
+                       b'<h1 style="color:#fff">Color page</h1></body></html>')
         elif p == "/login":
             self._send(b"""<html><title>Login</title><body><form onsubmit="document.title='submitted';return false">
 <input id=user name=user><input id=pw type=password name=pw><button id=sub type=submit>Sign in</button></form></body></html>""")

@@ -10,9 +10,9 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **146 passed**, 0 failed |
+| Full pytest suite | **147 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
-| Live-view Web UI in a real browser | PASS |
+| Live-view Web UI in a real browser | PASS (frames over the authenticated WebSocket; a reconnect on a static page is seeded with a real screenshot, so it cannot get stuck on a white box) |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
 | Token-free MCP over HTTP | PASS |
 | Cloudflare quick tunnel, **MCP** | PASS over the real public URL: token-free MCP `initialize` returned 200; browser-like `Origin` was rejected |

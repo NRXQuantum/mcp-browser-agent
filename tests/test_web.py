@@ -1,5 +1,7 @@
 """Live view / control API: authentication, origin & host checks, rate limits, WebSocket, takeover, UI."""
 import asyncio
+import base64
+import io
 import json
 
 import httpx
@@ -281,6 +283,54 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
     assert "Bob" not in open(rt.settings.audit_log).read()           # user keystrokes are never logged
     rt.set_takeover(False)
     assert "Hello" in await asyncio.wait_for(agent, 5)
+    await ws.close()
+
+
+async def test_live_view_seeds_real_frames_and_reconnect_does_not_stay_white(live, site):
+    """Every (re)connect gets a real frame at once, even on a page that is not repainting.
+
+    Regression: a phone that sleeps without closing its socket leaves `viewers` stale, so a
+    reconnect inherited a wedged cast and the live view showed a white box until the page
+    happened to paint again. `viewer_added` now restarts the cast and seeds a screenshot.
+    """
+    Image = pytest.importorskip("PIL.Image")
+
+    def luma(data: str) -> float:
+        img = Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
+        px = list(img.getdata())
+        return sum((r * 299 + g * 587 + b * 114) / 1000 for r, g, b in px) / len(px)
+
+    async def next_dark_frame(ws, seconds):
+        end = asyncio.get_running_loop().time() + seconds
+        while asyncio.get_running_loop().time() < end:
+            try:
+                ev = json.loads(await asyncio.wait_for(ws.recv(), 1))
+            except asyncio.TimeoutError:
+                continue
+            if ev.get("t") == "frame" and luma(ev["data"]) < 150:
+                return ev
+        return None
+
+    async with live.client() as c:
+        await live.login(c)
+        cookie = "mba_session=" + c.cookies["mba_session"]
+
+    ws = await _ws(live, cookie)
+    assert json.loads(await ws.recv())["t"] == "hello"
+    live.rt.allowed_once.add("127.0.0.1")
+    await call(live.rt, "navigate", url=site + "/color")
+    frame = await next_dark_frame(ws, 25)
+    assert frame, "live view never produced a frame of the dark test page"
+    assert (frame["w"], frame["h"]) == (1280, 800)
+
+    # A second viewer joins a static page with no cached frame: it must still get real pixels.
+    live.bm.last_frame = None
+    ws2 = await _ws(live, cookie)
+    assert json.loads(await ws2.recv())["t"] == "hello"
+    seeded = await next_dark_frame(ws2, 10)
+    assert seeded, "reconnect on a static page produced no frame (stuck/white live view)"
+    assert luma(seeded["data"]) < 150
+    await ws2.close()
     await ws.close()
 
 

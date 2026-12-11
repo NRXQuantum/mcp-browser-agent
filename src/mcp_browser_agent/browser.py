@@ -391,6 +391,7 @@ class BrowserManager:
         self.last_frame: dict | None = None
         self._cast_page: Page | None = None
         self._cdp = None
+        self._cast_lock = asyncio.Lock()        # serialise start/stop: overlapping restarts used to detach a fresh session
         self.search_engines = dict(SEARCH_ENGINES)
         self.engine = self.s.default_search_engine
         self.blocked_patterns: list[str] = []
@@ -1128,10 +1129,11 @@ class BrowserManager:
     # -- screencast (live view) ----------------------------------------------------------------
     async def viewer_added(self) -> None:
         self.viewers += 1
-        if self.viewers == 1:
-            await self._restart_cast()
-        elif self.last_frame:
-            self.rt.bus.publish(self.last_frame)
+        # Every (re)connect gets a fresh cast plus one immediate frame. A phone that sleeps without
+        # closing its socket leaves `viewers` stale, so a reconnect used to inherit a wedged cast
+        # (observed as a permanently white live view); restarting heals it. Restarts are serialised
+        # by _cast_lock so two overlapping ones cannot detach each other's fresh CDP session.
+        await self._restart_cast()
 
     async def viewer_removed(self) -> None:
         self.viewers = max(0, self.viewers - 1)
@@ -1143,27 +1145,47 @@ class BrowserManager:
             await self._stop_cast()
 
     async def _stop_cast(self) -> None:
+        async with self._cast_lock:
+            await self._stop_cast_locked()
+
+    async def _stop_cast_locked(self) -> None:
         if self._cdp:
             await _safe(self._cdp.send("Page.stopScreencast"))
             await _safe(self._cdp.detach())
         self._cdp, self._cast_page = None, None
 
     async def _restart_cast(self) -> None:
-        await self._stop_cast()
-        if not self.pages or self.viewers == 0:
-            return
-        page = self.pages[self.active]
-        try:
-            cdp = await self.context.new_cdp_session(page)
-            cdp.on("Page.screencastFrame", lambda p: asyncio.ensure_future(self._frame(cdp, p)))
-            await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": self.s.viewport_width,
-                                                     "maxHeight": self.s.viewport_height, "everyNthFrame": 1})
-            self._cdp, self._cast_page = cdp, page
-        except Exception as e:
-            self.rt.audit.write("screencast_error", error=str(e)[:200])
+        async with self._cast_lock:
+            await self._stop_cast_locked()
+            if not self.pages or self.viewers == 0:
+                return
+            page = self.pages[self.active]
+            cdp = None
+            try:
+                cdp = await self.context.new_cdp_session(page)
+                cdp.on("Page.screencastFrame", lambda p: asyncio.ensure_future(self._frame(cdp, p)))
+                await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 60,
+                                                         "maxWidth": self.s.viewport_width,
+                                                         "maxHeight": self.s.viewport_height, "everyNthFrame": 1})
+                self._cdp, self._cast_page = cdp, page
+            except Exception as e:
+                self.rt.audit.write("screencast_error", error=str(e)[:200])
+                if cdp is not None:
+                    await _safe(cdp.detach())
+                return
+            # Chromium's first screencast frame can be blank (taken before the next paint), and a
+            # static page may not paint again for a while. Seed the viewer with a real screenshot so
+            # the live view never sits on a white box; the cast replaces it on the next change.
+            shot = await _safe(cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 60}))
+            if shot and shot.get("data") and self._cdp is cdp:
+                self.last_frame = {"t": "frame", "data": shot["data"], "w": self.s.viewport_width,
+                                   "h": self.s.viewport_height}
+                self.rt.bus.publish(self.last_frame)
 
     async def _frame(self, cdp, p: dict) -> None:
         await _safe(cdp.send("Page.screencastFrameAck", {"sessionId": p["sessionId"]}))
+        if cdp is not self._cdp:
+            return                      # late frame from a cast that has since been replaced
         md = p.get("metadata", {})
         self.last_frame = {"t": "frame", "data": p["data"], "w": md.get("deviceWidth", self.s.viewport_width),
                            "h": md.get("deviceHeight", self.s.viewport_height)}
