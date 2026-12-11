@@ -10,9 +10,10 @@ Node 22, cloudflared installed on the device.
 
 | Area | Result |
 |---|---|
-| Full pytest suite | **147 passed**, 0 failed |
+| Full pytest suite | **155 passed**, 0 failed |
 | Real browser E2E (local fixture site) | PASS — approvals, FULL CONTROL, kill switch, takeover, downloads, uploads, redirects, prompt-injection fencing |
 | Live-view Web UI in a real browser | PASS (frames over the authenticated WebSocket; a reconnect on a static page is seeded with a real screenshot, so it cannot get stuck on a white box) |
+| Agent ergonomics (label/role click, `wait_until`, multiline typing, stale-ref healing, compact queries/digest, dialog scoping, blank/login guard, upload verification) | PASS (`tests/test_ux_tools.py`; a stale ref is re-attached only on a unique signature, never guessed) |
 | Touch / click / drag / long-press / mouse down-up / focus keyboard | PASS (`tests/test_touch.py`) |
 | Token-free MCP over HTTP | PASS |
 | Cloudflare quick tunnel, **MCP** | PASS over the real public URL: token-free MCP `initialize` returned 200; browser-like `Origin` was rejected |

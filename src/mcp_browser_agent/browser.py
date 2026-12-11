@@ -21,6 +21,7 @@ from . import files
 from .approvals import Denied
 from .audit import redact_url
 from .runtime import Runtime
+from .snapshot import REF_RESOLVE_JS
 from .urlguard import Blocked
 from .verification import VerificationMonitor, detect
 
@@ -403,6 +404,10 @@ class BrowserManager:
         self.dialog_policy = "dismiss"
         self.downloads: list[dict] = []
         self.history: list[dict] = []
+        self.last_good_url: str | None = None    # last non-blank http(s) page, for recover_page
+        self._ref_sigs: dict[str, dict[int, dict]] = {}   # page URL -> ref -> element signature
+        self._ref_gen: dict[str, int] = {}                # page URL -> navigation generation
+        self._nav_gen = 0
         self.pinned: set[Page] = set()
         self._tmp_profile: str | None = None
         self.user_keys = 0
@@ -739,7 +744,7 @@ class BrowserManager:
         page.on("console", lambda m: self._log(self.console, {"type": m.type, "text": m.text[:500]}))
         page.on("pageerror", lambda e: self._log(self.errors, {"error": str(e)[:500]}))
         page.on("download", lambda d: asyncio.ensure_future(self._on_download(d)))
-        page.on("framenavigated", lambda f, _p=page: asyncio.ensure_future(self._on_nav(_p, f)))
+        page.on("framenavigated", lambda f, _p=page: self._nav_event(_p, f))
         page.on("request", lambda r, _p=page: self._on_request(_p, r))
         page.on("load", lambda _p=page: self.verifier.nudge())
         self.active = len(self.pages) - 1
@@ -766,6 +771,12 @@ class BrowserManager:
         buf.append(item)
         del buf[:-200]
 
+    def _nav_event(self, page: Page, frame) -> None:
+        """Synchronous half of framenavigated: bump the ref generation before scheduling work."""
+        if frame == page.main_frame:
+            self._nav_gen += 1
+        asyncio.ensure_future(self._on_nav(page, frame))
+
     async def _on_nav(self, page: Page, frame) -> None:
         if frame != page.main_frame:
             return
@@ -775,6 +786,8 @@ class BrowserManager:
             self.rt.audit.write("forbidden_scheme_reset", scheme=scheme)
             await _safe(page.goto("about:blank"))
             return
+        if scheme in ("http", "https"):
+            self.last_good_url = url
         self.history.append({"ts": time.time(), "url": redact_url(url)})
         del self.history[:-500]
         asyncio.ensure_future(self._apply_screen_metrics(page))
@@ -871,11 +884,41 @@ class BrowserManager:
         return self.pages[self.active]
 
     # -- element helpers -----------------------------------------------------------------------
+    def remember_refs(self, page: Page, els: list[dict]) -> None:
+        """Keep the signature each ref was handed out for, so a small re-render can be healed."""
+        keys = ("tag", "type", "role", "name", "href", "id")
+        sigs = {int(e["ref"]): {k: e.get(k) for k in keys}
+                for e in els if str(e.get("ref", "")).isdigit()}
+        if len(self._ref_sigs) > 50:
+            self._ref_sigs = {page.url: sigs}
+            self._ref_gen = {page.url: self._nav_gen}
+        else:
+            self._ref_sigs[page.url] = sigs
+            self._ref_gen[page.url] = self._nav_gen
+
+    async def _revive_ref(self, page: Page, ref: int) -> bool:
+        """Re-attach `ref` to the unique element that still matches its recorded signature."""
+        if self._ref_gen.get(page.url) != self._nav_gen:   # a navigation happened after the snapshot
+            return False
+        sig = self._ref_sigs.get(page.url, {}).get(ref)
+        if not sig:
+            return False
+        try:
+            found = await page.evaluate(REF_RESOLVE_JS, [ref, sig])
+        except Exception:
+            return False
+        if isinstance(found, dict) and found.get("ambiguous"):
+            names = ", ".join(repr(n) for n in found["ambiguous"])
+            raise ValueError(f"ref {ref} is stale and now matches more than one element ({names}); "
+                             "take a fresh snapshot and pick the exact one")
+        return bool(isinstance(found, dict) and found.get("ok"))
+
     async def locator(self, page: Page, ref: str | None = None, selector: str | None = None):
         if ref:
             if not str(ref).isdigit():
                 raise ValueError("ref must be a number from the latest snapshot")
-            sel = f'[data-mba-ref="{int(ref)}"]'
+            num = int(ref)
+            sel = f'[data-mba-ref="{num}"]'
         elif selector:
             sel = selector
         else:
@@ -884,7 +927,17 @@ class BrowserManager:
         try:
             await loc.wait_for(state="attached", timeout=5000)
         except Exception:
-            raise ValueError("element not found; take a fresh snapshot (refs change after navigation)")
+            # A re-rendered widget can drop its data-mba-ref attribute while the element is
+            # still there. Re-attach it only on a unique signature match (never guess).
+            if ref and await self._revive_ref(page, num):
+                loc = page.locator(sel).first
+                try:
+                    await loc.wait_for(state="attached", timeout=3000)
+                except Exception:
+                    pass
+                else:
+                    return loc
+            raise ValueError("element not found; take a fresh snapshot (refs change after navigation)") from None
         return loc
 
     async def info(self, loc) -> dict:

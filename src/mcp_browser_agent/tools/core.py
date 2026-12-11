@@ -1,36 +1,30 @@
 """Core tools: always enabled. Minimal, low-blast-radius set needed to browse at all."""
 import re
+import time
 from typing import Literal
 
 from mcp.server.fastmcp.utilities.types import Image
 
+from ..audit import redact_url
 from ..plugins import tool
 from ..runtime import ToolError
+from ..snapshot import SNAPSHOT_JS
 
-SNAPSHOT_JS = """(max) => {
- const sel='a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=textbox],[role=combobox],[onclick],[contenteditable=""],[contenteditable=true]';
- const root=document.documentElement; let n=parseInt(root.dataset.mbaN||'0'); const out=[];
- for (const el of document.querySelectorAll(sel)) {
-  const r=el.getBoundingClientRect(), cs=getComputedStyle(el);
-  if (r.width<2||r.height<2||cs.visibility==='hidden'||cs.display==='none') continue;
-  let ref=el.getAttribute('data-mba-ref'); if(!ref){ref=String(++n); el.setAttribute('data-mba-ref',ref);}
-  const t=(el.type||'').toLowerCase(), ac=(el.autocomplete||'').toLowerCase();
-  const hay=((el.name||'')+' '+(el.id||'')).toLowerCase();
-  const sens=t==='password'||/cc-|card|cvv|cvc|iban|ssn|otp/.test(ac+' '+hay);
-  const name=(el.getAttribute('aria-label')||el.innerText||el.placeholder||el.title||el.alt||(t==='submit'||t==='button'?el.value:'')||el.name||'').trim().replace(/\\s+/g,' ').slice(0,80);
-  out.push({ref,tag:el.tagName.toLowerCase(),role:el.getAttribute('role')||'',type:t,name,
-   href:el.tagName==='A'?(el.href||'').slice(0,160):undefined, value:(sens||!('value' in el)||t==='file')?undefined:String(el.value||'').slice(0,60),
-   sensitive:sens||undefined, checked:el.checked||undefined, disabled:el.disabled||undefined,
-   inView:r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth});
-  if(out.length>=max) break;
- }
- root.dataset.mbaN=String(n);
- return {title:document.title, text:(document.body?document.body.innerText:'').slice(0,6000), els:out,
-   scroll:{y:Math.round(scrollY),h:document.documentElement.scrollHeight,vh:innerHeight}};
-}"""
 
 PAY_WORDS = re.compile(r"\b(pay|buy now|purchase|place order|complete order|confirm payment|checkout|"
                        r"delete account|donate|subscribe|transfer|send money|withdraw)\b", re.I)
+
+# Resolves once the DOM has been quiet for `quiet` ms, or at `timeout` ms. Used by wait_until.
+DOM_IDLE_JS = """async ([quiet, timeout]) => {
+ let resolve, finished = false, a = 0;
+ const finish = ok => { if (finished) return; finished = true; observer.disconnect(); clearTimeout(a); clearTimeout(b); resolve(ok); };
+ const observer = new MutationObserver(() => { clearTimeout(a); a = setTimeout(() => finish(true), quiet); });
+ observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
+ a = setTimeout(() => finish(true), quiet);
+ const b = setTimeout(() => finish(false), timeout);
+ await new Promise(r => { resolve = r; });
+ return finished && !document.hidden;
+}"""
 
 
 def _search_query(url: str) -> tuple[str, str] | None:
@@ -139,6 +133,7 @@ async def snapshot(ctx, max_elements: int = 80) -> str:
     """Page title, visible text and numbered interactive elements. Use `ref` numbers with click/type_text."""
     page = await ctx.page()
     d = await page.evaluate(SNAPSHOT_JS, max(1, min(max_elements, 300)))
+    ctx.browser.remember_refs(page, d["els"])
     lines = [f"title: {d['title']}", f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})",
              "--- elements (ref | tag/type | name | extra) ---"]
     for e in d["els"]:
@@ -151,14 +146,36 @@ async def snapshot(ctx, max_elements: int = 80) -> str:
 
 
 @tool(group="core", scope="browser.read", core=True, security="Screenshots may show sensitive on-screen data; returned only to the connected agent.")
-async def screenshot(ctx, full_page: bool = False, ref: str = "") -> Image:
-    """PNG screenshot of the viewport, the full page, or one element (ref)."""
+async def screenshot(ctx, full_page: bool = False, ref: str = "", scale: float = 1.0,
+                     x: float = -1, y: float = -1, width: int = 0, height: int = 0) -> Image:
+    """PNG screenshot of the viewport, the full page, one element (ref), or a region.
+
+    `scale` (0.1-1.0) shrinks the image to save tokens; `x,y,width,height` crop a region of the
+    page (omit them for the whole viewport). `ref` wins over a region."""
     page = await ctx.page()
     if ref:
         loc = await ctx.browser.locator(page, ref=ref)
         data = await loc.screenshot()
     else:
-        data = await page.screenshot(full_page=full_page)
+        clip = None
+        if width > 0 and height > 0:
+            clip = {"x": max(0.0, x), "y": max(0.0, y),
+                    "width": max(1, int(width)), "height": max(1, int(height))}
+        data = await page.screenshot(full_page=False if clip else full_page, clip=clip)
+    scale = min(1.0, max(0.1, float(scale)))
+    if scale < 0.999:
+        try:
+            from io import BytesIO
+
+            from PIL import Image as PILImage
+            im = PILImage.open(BytesIO(data))
+            resample = getattr(getattr(PILImage, "Resampling", PILImage), "LANCZOS")
+            im = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))), resample)
+            buf = BytesIO()
+            im.save(buf, format="PNG")
+            data = buf.getvalue()
+        except ImportError:
+            raise ToolError("scale needs Pillow (pip install pillow)") from None
     return Image(data=data, format="png")
 
 
@@ -196,6 +213,80 @@ async def click(ctx, ref: str = "", selector: str = "", x: float = -1, y: float 
     return f"Clicked. Now at {page.url}"
 
 
+async def _visible_locators(loc, limit: int = 12):
+    """Visible elements from a locator, capped so a broad text match cannot stall the tool."""
+    out = []
+    try:
+        n = await loc.count()
+    except Exception:
+        return out
+    for i in range(min(n, limit)):
+        item = loc.nth(i)
+        try:
+            if await item.is_visible():
+                out.append(item)
+        except Exception:
+            continue
+    return out
+
+
+@tool(group="core", scope="browser.input", risk="medium", core=True,
+      security="Clicks a visible element by its accessible name/role, never by a guessed screen "
+               "coordinate. Same password/payment/financial guards as click.")
+async def click_el(ctx, label: str = "", role: str = "", selector: str = "", within: str = "",
+                   exact: bool = True, nth: int = 0, double: bool = False) -> str:
+    """Click by visible label/accessible role (recommended over coordinates).
+
+    `label` matches a button/link/menu/tab/checkbox name; `role` narrows it (button, link, ...).
+    `selector` clicks a CSS/text selector instead. `within` scopes the search (use the selector
+    returned by visible_dialog). If several visible elements match, the first is used and the
+    response says how many matched; pass `nth` to choose another."""
+    page = await ctx.page()
+    if not (label or role or selector):
+        raise ToolError("give label, role or selector")
+    scope = page
+    if within:
+        scope = page.locator(within).first
+        try:
+            await scope.wait_for(state="visible", timeout=5000)
+        except Exception:
+            raise ToolError(f"within={within!r} is not visible; call visible_dialog for a fresh scope") from None
+    candidates = []
+    if selector:
+        candidates.append(scope.locator(selector))
+    elif role:
+        candidates.append(scope.get_by_role(role, name=label or None, exact=exact))
+    else:
+        # Prefer exact accessible names, then a broader match, then visible text.
+        for r in ("button", "link", "menuitem", "tab", "switch", "checkbox", "radio"):
+            candidates.append(scope.get_by_role(r, name=label, exact=True))
+        for r in ("button", "link"):
+            candidates.append(scope.get_by_role(r, name=label, exact=False))
+        candidates.append(scope.get_by_text(label, exact=True))
+        candidates.append(scope.get_by_text(label, exact=False))
+
+    chosen, matches = None, 0
+    for loc in candidates:
+        found = await _visible_locators(loc)
+        if not found:
+            continue
+        matches = len(found)
+        if nth >= len(found):
+            raise ToolError(f"{matches} visible match(es) for {label or role or selector!r}; nth={nth} is out of range")
+        chosen = found[nth]
+        break
+    if chosen is None:
+        raise ToolError(f"nothing visible matches {label or role or selector!r}; take a snapshot "
+                        "or pass an exact CSS selector")
+    info = await ctx.browser.info(chosen)
+    await _guard_element(ctx, info, "Click", page.url)
+    await ctx.browser.click_locator(page, chosen, "left", 2 if double else 1)
+    await page.wait_for_timeout(250)
+    name = (info.get("text") or label or selector)[:60]
+    extra = f" ({matches} visible matches, used #{nth})" if matches > 1 else ""
+    return f"Clicked {info.get('tag', 'element')} {name!r}{extra}. Now at {page.url}"
+
+
 @tool(group="core", scope="browser.input", risk="medium", core=True, secret_args=("text",),
       security="The text argument is masked in audit/live view unless the target is proven non-sensitive. Typing into password/payment fields needs approval in SAFE mode; use type_secret so secrets never pass through the model.")
 async def type_text(ctx, text: str, ref: str = "", selector: str = "", clear: bool = True, submit: bool = False) -> str:
@@ -221,6 +312,56 @@ async def type_text(ctx, text: str, ref: str = "", selector: str = "", clear: bo
     if submit:
         await page.keyboard.press("Enter")
     return f"Typed {len(text)} characters."
+
+
+@tool(group="core", scope="browser.input", risk="medium", core=True, secret_args=("text",),
+      security="Same guards as type_text; the text is masked on password/payment fields. "
+               "Uses real newlines instead of pressing Enter, so a post editor does not submit early.")
+async def type_multiline(ctx, text: str, ref: str = "", selector: str = "",
+                         method: Literal["auto", "insert", "shift_enter"] = "auto",
+                         clear: bool = True, submit: bool = False) -> str:
+    """Type text with real line breaks and emoji (for posts, comments, textareas).
+
+    `method=auto` uses Shift+Enter for contenteditable editors (Facebook/X-style) and literal
+    insertText for normal textareas/inputs; force `insert` or `shift_enter` if a site misbehaves.
+    `submit=True` presses Enter once at the very end."""
+    page = await ctx.page()
+    loc = None
+    if ref or selector:
+        loc = await ctx.browser.locator(page, ref=ref or None, selector=selector or None)
+        info = await ctx.browser.info(loc)
+        await _guard_element(ctx, info, "Type into", page.url)
+        await ctx.browser.click_locator(page, loc)
+        if clear:
+            await page.keyboard.press("ControlOrMeta+A")
+            await page.keyboard.press("Delete")
+        editable = bool(await loc.evaluate("el => !!el.isContentEditable"))
+    else:
+        info = await page.evaluate("""() => { const el=document.activeElement||{}; const t=(el.type||'').toLowerCase();
+            const hay=((el.name||'')+(el.id||'')+(el.autocomplete||'')).toLowerCase();
+            return {password:t==='password', payment:/cc-|card|cvv|cvc|iban/.test(hay),
+                    editable:!!(el.isContentEditable)}; }""")
+        await _guard_element(ctx, info, "Type", page.url)
+        editable = bool(info.get("editable"))
+    secret = bool(info.get("password") or info.get("payment"))
+    if not secret:
+        ctx.reveal("text")
+    how = "shift_enter" if method == "auto" and editable else ("insert" if method == "auto" else method)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    ctx.emit({"t": "keys", "text": "•" * len(text) if secret else text[:300], "secret": secret})
+    if how == "insert":
+        await page.keyboard.insert_text(text)
+    else:
+        for i, line in enumerate(lines):
+            if i:
+                await page.keyboard.press("Shift+Enter")
+            if line:
+                await page.keyboard.insert_text(line)
+            await page.wait_for_timeout(10)
+    if submit:
+        await page.keyboard.press("Enter")
+    return f"Typed {len(lines)} line(s), {len(text)} characters (method={how})."
 
 
 @tool(group="core", scope="browser.input", risk="medium", core=True,
@@ -276,6 +417,54 @@ async def wait_for(ctx, selector: str = "", text: str = "", seconds: float = 0,
     if seconds:
         await page.wait_for_timeout(int(min(seconds, 30) * 1000))
     return "Done waiting."
+
+
+@tool(group="core", scope="browser.read", core=True, security="Waits only; never writes to the page.")
+async def wait_until(ctx, text: str = "", url_contains: str = "", selector: str = "",
+                     idle_ms: int = 0, timeout: float = 15) -> str:
+    """Wait until all given conditions hold, then optionally for a quiet DOM.
+
+    Conditions: visible text, URL part and/or visible selector; `idle_ms` waits for no DOM
+    changes for that long. One primitive for "is the page ready?"; returns as soon as it is true."""
+    if not (text or url_contains or selector or idle_ms):
+        raise ToolError("give at least one of text, url_contains, selector, idle_ms")
+    page = await ctx.page()
+    t0 = time.monotonic()
+    deadline = t0 + min(max(float(timeout), 0.5), 60)
+    if selector:
+        left = max(1, int((deadline - time.monotonic()) * 1000))
+        try:
+            await page.locator(selector).first.wait_for(state="visible", timeout=left)
+        except Exception:
+            raise ToolError(f"wait_until: {selector!r} did not become visible within {timeout}s; "
+                            f"now at {page.url}") from None
+    while True:
+        text_ok = True
+        if text:
+            try:
+                text_ok = bool(await page.evaluate(
+                    "t => (document.body ? document.body.innerText : '').toLowerCase().includes(t)",
+                    text.lower()))
+            except Exception:
+                text_ok = False
+        url_ok = (not url_contains) or url_contains in page.url
+        if text_ok and url_ok:
+            break
+        if time.monotonic() >= deadline:
+            try:
+                have = (await page.inner_text("body"))[:200] + "…"
+            except Exception:
+                have = "(no text yet)"
+            raise ToolError(f"wait_until timed out after {timeout}s (text={text!r}, "
+                            f"url~={url_contains!r}); at {page.url}; page says {have!r}")
+        await page.wait_for_timeout(100)
+    quiet = True
+    if idle_ms:
+        remaining = max(100, int((deadline - time.monotonic()) * 1000))
+        quiet = bool(await page.evaluate(DOM_IDLE_JS, [min(max(int(idle_ms), 100), 5000), remaining]))
+    took = time.monotonic() - t0
+    note = "" if quiet else " DOM was still changing at the deadline."
+    return f"Matched in {took:.1f}s.{note} Now at {page.url}"
 
 
 @tool(group="core", scope="browser.read", core=True, security="Page text is untrusted; fenced and scanned.")
@@ -403,7 +592,10 @@ async def request_tool_enable(ctx, name: str, reason: str) -> str:
 async def get_status(ctx) -> dict:
     """Mode, kill-switch/pause/takeover state, URL and tabs. Poll this when told the user has control."""
     rt = ctx.rt
+    page = await ctx.page()
     return {**rt.snapshot(), "url": ctx.browser.current_url_hint(), "tabs": ctx.browser.tab_info(),
+            "blank": page.url in ("", "about:blank"),
+            "last_good_url": redact_url(ctx.browser.last_good_url) if ctx.browser.last_good_url else None,
             "search_engine": ctx.browser.engine}
 
 

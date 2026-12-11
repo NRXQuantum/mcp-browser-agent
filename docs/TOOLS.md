@@ -21,6 +21,7 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 |---|---|---|---|---|
 | `check_verification` — Report whether a human-verification challenge (CAPTCHA, 'are you human?') is showing. | low | `meta.read` | `wait_seconds: float`? | Read-only. Reports whether a CAPTCHA/human-check is waiting for the USER; the agent can never solve it. |
 | `click` — Click an element (ref from snapshot, or CSS/text selector) or raw viewport coordinates x,y. | medium | `browser.input` | `ref: str`?, `selector: str`?, `x: float`?, `y: float`?, `button: Literal`?, `double: bool`? | Moves a real mouse pointer. SAFE mode asks before password/payment/financial-looking targets. Native file pickers are not reachable. |
+| `click_el` — Click by visible label/accessible role (recommended over coordinates). | medium | `browser.input` | `label: str`?, `role: str`?, `selector: str`?, `within: str`?, `exact: bool`?, `nth: int`?, `double: bool`? | Clicks a visible element by its accessible name/role, never by a guessed screen coordinate. Same password/payment/financial guards as click. |
 | `close_tab` — Close tab `index` (default: active). | low | `tabs.write` | `index: int`? | Closes a tab (not the last one). |
 | `get_status` — Mode, kill-switch/pause/takeover state, URL and tabs. Poll this when told the user has control. | low | `meta.read` | - | Read-only status. |
 | `get_text` — Visible text of the page or of one element. | low | `browser.read` | `ref: str`?, `selector: str`? | Page text is untrusted; fenced and scanned. |
@@ -34,14 +35,16 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 | `press_key` — Press a key or combo, e.g. 'Enter', 'Tab', 'ControlOrMeta+A', 'PageDown'. | medium | `browser.input` | `key: str` | Single key or chord (e.g. Enter, Control+L). Same page sandbox; no OS-level keystrokes. |
 | `reload` — Reload (refresh) the page. hard=True bypasses the HTTP cache. | low | `browser.navigate` | `hard: bool`? | Reloads the current page; same request guard applies. |
 | `request_tool_enable` — Ask the user to enable an optional tool or group (see list_tools). Returns after the user decides. | medium | `meta.request` | `name: str`, `reason: str` | Only ASKS. A human must approve in the live view (SAFE mode). Plugin code from the plugins dir can never be enabled this way; only hash-approval by the user does that. |
-| `screenshot` — PNG screenshot of the viewport, the full page, or one element (ref). | low | `browser.read` | `full_page: bool`?, `ref: str`? | Screenshots may show sensitive on-screen data; returned only to the connected agent. |
+| `screenshot` — PNG screenshot of the viewport, the full page, one element (ref), or a region. | low | `browser.read` | `full_page: bool`?, `ref: str`?, `scale: float`?, `x: float`?, `y: float`?, `width: int`?, `height: int`? | Screenshots may show sensitive on-screen data; returned only to the connected agent. |
 | `scroll` — Scroll the page by `amount` pixels (or to top/bottom). | low | `browser.input` | `direction: Literal`?, `amount: int`? | Scrolling only. |
 | `search` — Web search with the current engine (or a named one: duckduckgo, google, bing, brave, yandex, startpage...). | medium | `browser.navigate` | `query: str`, `engine: str`? | Builds a search URL from a fixed https template; query is URL-encoded. Domain policy applies to the engine host. |
 | `snapshot` — Page title, visible text and numbered interactive elements. Use `ref` numbers with click/type_text. | low | `browser.read` | `max_elements: int`? | Output is page-controlled, so it is fenced as untrusted and scanned for injection phrases. Password/card values are never returned. |
 | `stop_loading` — Stop the current page load. | low | `browser.navigate` | - | Stops loading only. |
 | `switch_tab` — Make tab `index` active. | low | `tabs.write` | `index: int` | Switches the active tab. |
+| `type_multiline` — Type text with real line breaks and emoji (for posts, comments, textareas). | medium | `browser.input` | `text: str`, `ref: str`?, `selector: str`?, `method: Literal`?, `clear: bool`?, `submit: bool`? | Same guards as type_text; the text is masked on password/payment fields. Uses real newlines instead of pressing Enter, so a post editor does not submit early. |
 | `type_text` — Type text (human-paced) into an element, or into the focused element if no ref/selector. | medium | `browser.input` | `text: str`, `ref: str`?, `selector: str`?, `clear: bool`?, `submit: bool`? | The text argument is masked in audit/live view unless the target is proven non-sensitive. Typing into password/payment fields needs approval in SAFE mode; use type_secret so secrets never pass through the model. |
 | `wait_for` — Wait for a selector, visible text, a load state, or a fixed number of seconds (max 30). | low | `browser.read` | `selector: str`?, `text: str`?, `seconds: float`?, `state: Literal`?, `timeout: float`? | Waits only (max 30s each). |
+| `wait_until` — Wait until all given conditions hold, then optionally for a quiet DOM. | low | `browser.read` | `text: str`?, `url_contains: str`?, `selector: str`?, `idle_ms: int`?, `timeout: float`? | Waits only; never writes to the page. |
 
 ## dom  (enabled by default; can be disabled)
 
@@ -51,13 +54,16 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 | `extract_headings` — h1-h4 outline. | low | `browser.read` | - | Reads headings only. |
 | `extract_links` — All links on the page (optionally filtered by substring). | low | `browser.read` | `contains: str`?, `limit: int`? | Reads links only; untrusted fence. |
 | `extract_tables` — Tables as TSV text. | low | `browser.read` | `limit: int`? | Reads tables only; untrusted fence. |
+| `find_elements` — Compact list of interactive elements (ref/tag/role/name/rect) filtered by role and/or name. | low | `browser.read` | `role: str`?, `name: str`?, `limit: int`? | Page-controlled names/URLs only, fenced and truncated. Cheaper and safer than a screenshot. |
 | `get_attribute` — Read an attribute of an element. | low | `browser.read` | `name: str`, `ref: str`?, `selector: str`? | Reads one attribute (value could be sensitive, e.g. hidden inputs); untrusted fence. |
 | `get_html` — Outer HTML of an element (truncated). | medium | `browser.read` | `selector: str`? | Raw HTML may include hidden injection text and inline secrets (CSRF tokens); fenced, size-limited. |
 | `highlight_element` — Outline an element in red so the watching human can see it. | low | `browser.read` | `ref: str`?, `selector: str`? | Adds a temporary outline to an element (DOM style change only). |
+| `page_digest` — A ~30-line digest of what the page shows: headings, actions and form fields. | low | `browser.read` | - | Headings, action labels and field names only; values on password/payment fields are omitted and the result is fenced. |
 | `page_metadata` — Title, canonical URL, description, Open Graph tags. | low | `browser.read` | - | Metadata only; untrusted fence. |
 | `query_all` — Text, tag and key attributes of elements matching a CSS selector. | low | `browser.read` | `selector: str`, `limit: int`? | Returns page-controlled data, fenced as untrusted. |
 | `reader_mode` — Main article text without nav/ads (heuristic). | low | `browser.read` | - | Heuristic main-content extraction; untrusted fence. |
 | `run_page_script` — Run a short JavaScript expression in the current page and return its result. | critical | `js.evaluate` | `expression: str` | Runs a short JavaScript expression in the current page and returns its JSON result. A pattern guard blocks eval/network APIs/import/chrome.* (a speed bump, not a sandbox). Output is fenced and size-limited. Approval in SAFE mode. |
+| `visible_dialog` — Visible dialogs only (ignores hidden 0x0 ones) and a selector to scope clicks into each. | low | `browser.read` | - | Reads dialog text only, fenced as untrusted. Marks dialogs with a temporary attribute. |
 
 ## downloads  (enabled by default; can be disabled)
 
@@ -172,6 +178,8 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 | `clear_history` — Forget the navigation history log. | medium | `session.write` | - | Clears only the agent's own navigation log (not Chromium's on-disk history). |
 | `clear_site_data` — Wipe cookies, storage and cache for the current site. | high | `session.write` | - | Clears cookies/storage/cache for the CURRENT origin only (logs you out of that site). Approval in SAFE mode. |
 | `get_dialogs` — Recent alert/confirm/prompt dialogs (all auto-handled). | low | `session.read` | - | Dialog texts are page-controlled: untrusted fence. |
+| `recover_page` — After a crash/blank tab, go back to the last page that loaded normally. | medium | `browser.navigate` | - | Navigates back to the last non-blank http(s) URL; the normal URL guard still applies. |
+| `session_guard` — Is the page blank, a login wall, or a human-verification challenge? Never solves anything. | low | `session.read` | - | Read-only heuristic: reads the URL and body text. It never solves or bypasses a challenge; it only tells the agent to hand control to the human. |
 | `set_dialog_policy` — How alert/confirm/prompt dialogs are answered. | medium | `session.write` | `policy: Literal` | Accepting confirm() dialogs can trigger page actions; default is dismiss. |
 
 ## storage  (enabled by default; can be disabled)

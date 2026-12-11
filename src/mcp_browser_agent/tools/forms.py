@@ -82,6 +82,13 @@ FIRST_INPUT = """() => {
   return all.find(x => x.offsetParent !== null) || all[0] || null;
 }"""
 
+VISIBLE_FILE_INPUTS = """() => [...document.querySelectorAll('input[type=file]')].map((el, i) => {
+  const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+  return {i, name: el.name || '', id: el.id || '', accept: (el.accept || '').slice(0, 60),
+          multiple: !!el.multiple,
+          visible: r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'};
+}).filter(x => x.visible)"""
+
 
 async def _find_file_input(ctx, page, ref: str, selector: str):
     """A file input inside the referenced element/label/form, or the page's first one."""
@@ -170,9 +177,10 @@ async def upload_file(ctx, filename: str, ref: str = "", selector: str = "", dro
     """Attach a file from the live-view uploads folder to a file input, or drop it on an element.
 
     `filename` comes from list_uploads. `ref` (snapshot) or `selector` can point at a button, label,
-    form or drop area; the file input inside it is found automatically. With no ref, the page's first
-    file input is used. If the target has no file input, pass `drop=True` to send a real drag-and-drop
-    (works for "drop your image here" boxes)."""
+    form or drop area; the file input inside it is found automatically. If the page has more than
+    one visible file input and neither is given, the call is refused so the image cannot land in
+    the wrong place. The attachment is verified by reading input.files back. With no input at all,
+    pass `drop=True` to send a real drag-and-drop (works for "drop your image here" boxes)."""
     from .. import files
     p = sandbox_file(ctx.settings.uploads_dir, filename)
     if p.stat().st_size > max(1, int(ctx.settings.max_upload_mb)) * 1024 * 1024:
@@ -182,12 +190,25 @@ async def upload_file(ctx, filename: str, ref: str = "", selector: str = "", dro
     except ValueError as e:
         raise ToolError(f"upload blocked: {e}") from None
     page = await ctx.page()
-    target = f"ref {ref}" if ref else (selector or "the first file input")
+    target = f"ref {ref}" if ref else (selector or "the first visible file input")
     if not drop:
+        if not (ref or selector):
+            inputs = await page.evaluate(VISIBLE_FILE_INPUTS)
+            if len(inputs) > 1:
+                desc = "; ".join(f"#{x['i']} name={x['name']!r} id={x['id']!r} "
+                                 f"accept={x['accept']!r}" for x in inputs)
+                raise ToolError(f"this page has {len(inputs)} visible file inputs; choose one with "
+                                f"ref (from snapshot) or selector: {desc}")
         inp = await _find_file_input(ctx, page, ref, selector)
         if inp is not None:
             await inp.set_input_files(str(p))
-            return f"Attached {p.name} ({kind}, {p.stat().st_size} bytes) to {target}."
+            got = await inp.evaluate("""el => ({n: el.files ? el.files.length : 0,
+                name: el.files && el.files[0] ? el.files[0].name : ''})""")
+            if got.get("n") != 1 or got.get("name") != p.name:
+                raise ToolError(f"the file did not attach to {target}: input now holds "
+                                f"{got.get('n')} file(s) ({got.get('name')!r}); pick a different "
+                                "input with ref/selector")
+            return f"Attached {p.name} ({kind}, {p.stat().st_size} bytes) to {target} and verified it."
         if not (ref or selector):
             raise ToolError("no file input on this page; pass ref/selector with drop=True for a drag-and-drop area")
         drop = True

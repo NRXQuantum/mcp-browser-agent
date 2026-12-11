@@ -1,7 +1,9 @@
+import json
 import re
 
 from ..plugins import tool
 from ..runtime import ToolError
+from ..snapshot import SNAPSHOT_JS
 
 BAD_JS = re.compile(r"\b(eval|importScripts|WebSocket|EventSource|sendBeacon|XMLHttpRequest)\b|new\s+Function|import\s*\(|chrome\.|__proto__|fetch\s*\(", re.I)
 
@@ -13,6 +15,104 @@ async def query_all(ctx, selector: str, limit: int = 30) -> str:
     rows = await page.eval_on_selector_all(selector, """(els, n) => els.slice(0, n).map(e => ({tag: e.tagName.toLowerCase(),
         text: (e.innerText||'').trim().slice(0,120), id: e.id, cls: String(e.className).slice(0,60), href: e.href}))""", min(limit, 200))
     return ctx.wrap("\n".join(str(r) for r in rows) or "(no matches)", page.url)
+
+
+@tool(group="dom", scope="browser.read",
+      security="Page-controlled names/URLs only, fenced and truncated. Cheaper and safer than a screenshot.")
+async def find_elements(ctx, role: str = "", name: str = "", limit: int = 20) -> str:
+    """Compact list of interactive elements (ref/tag/role/name/rect) filtered by role and/or name.
+
+    Examples: role="button", name="Save"; role="link", name="profile". Ref values work with
+    click/type_text exactly like snapshot refs, so this is the low-token way to locate a control."""
+    page = await ctx.page()
+    d = await page.evaluate(SNAPSHOT_JS, 300)
+    ctx.browser.remember_refs(page, d["els"])
+    role_l, name_l = role.strip().lower(), name.strip().lower()
+    rows = []
+    for e in d["els"]:
+        if role_l and role_l not in ((e.get("role") or "").lower(), (e.get("tag") or "").lower(),
+                                     (e.get("type") or "").lower()):
+            continue
+        if name_l and name_l not in (e.get("name") or "").lower():
+            continue
+        rows.append({k: v for k, v in e.items()
+                     if k in ("ref", "tag", "role", "type", "name", "id", "rect", "href",
+                              "disabled", "checked", "sensitive") and v not in (None, "", [])})
+        if len(rows) >= max(1, min(limit, 100)):
+            break
+    body = json.dumps(rows, ensure_ascii=False, separators=(",", ":")) if rows else "(no matches)"
+    return f"url: {page.url}\n" + ctx.wrap(body, page.url)
+
+
+# Marks only genuinely visible dialogs. Hidden/0x0 notification dialogs are ignored, so agents
+# do not click inside the wrong one (a real Facebook failure: the first role=dialog was 0x0).
+VISIBLE_DIALOGS_JS = """() => {
+ const out=[];
+ const seen=new Set();
+ for (const el of document.querySelectorAll('[role=dialog],dialog,[aria-modal=true]')) {
+  if (seen.has(el)) continue; seen.add(el);
+  const r=el.getBoundingClientRect(), cs=getComputedStyle(el);
+  if (r.width<40||r.height<40||cs.visibility==='hidden'||cs.display==='none'||cs.opacity==='0') continue;
+  const n=out.length+1;
+  el.setAttribute('data-mba-dialog', String(n));
+  out.push({n, selector:`[data-mba-dialog="${n}"]`, tag:el.tagName.toLowerCase(),
+   label:(el.getAttribute('aria-label')||'').slice(0,60),
+   text:(el.innerText||'').trim().replace(/\\s+/g,' ').slice(0,200),
+   rect:[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]});
+ }
+ return out;
+}"""
+
+
+@tool(group="dom", scope="browser.read",
+      security="Reads dialog text only, fenced as untrusted. Marks dialogs with a temporary attribute.")
+async def visible_dialog(ctx) -> str:
+    """Visible dialogs only (ignores hidden 0x0 ones) and a selector to scope clicks into each.
+
+    Pass the returned selector as `within=` to click_el and similar tools."""
+    page = await ctx.page()
+    rows = await page.evaluate(VISIBLE_DIALOGS_JS)
+    if not rows:
+        return "url: " + page.url + "\n(no visible dialog)"
+    lines = [f"url: {page.url}",
+             "Use within=<selector> on click_el to stay inside one dialog."]
+    for r in rows:
+        lines.append(f"{r['n']}. {r['selector']} <{r['tag']}> label={r['label']!r} "
+                     f"rect={r['rect']} text={r['text']!r}")
+    return ctx.wrap("\n".join(lines), page.url)
+
+
+@tool(group="dom", scope="browser.read",
+      security="Headings, action labels and field names only; values on password/payment fields are omitted and the result is fenced.")
+async def page_digest(ctx) -> str:
+    """A ~30-line digest of what the page shows: headings, actions and form fields."""
+    page = await ctx.page()
+    d = await page.evaluate("""() => {
+      const vis=el=>{const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+        return r.width>2&&r.height>2&&s.visibility!=='hidden'&&s.display!=='none'&&r.bottom>0&&r.top<innerHeight;};
+      const txt=el=>String(el.innerText||el.value||el.getAttribute('aria-label')||'').trim().replace(/\\s+/g,' ').slice(0,100);
+      const heads=[...document.querySelectorAll('h1,h2,h3')].filter(vis).slice(0,8).map(h=>h.tagName+' '+txt(h));
+      const actions=[...document.querySelectorAll('button,a[href],[role=button],[role=link]')].filter(vis).slice(0,20)
+        .map(e=>txt(e)||e.tagName.toLowerCase()).filter(Boolean);
+      const fields=[...document.querySelectorAll('input,textarea,select,[contenteditable=true]')].filter(vis).slice(0,15)
+        .map(e=>{const t=(e.type||'')+' '+(e.autocomplete||'')+' '+(e.name||'');
+          const sens=/password|cc-|card|cvv|cvc|iban|ssn|otp/i.test(t);
+          return {tag:e.tagName.toLowerCase(),type:(e.type||'').toLowerCase(),
+            name:(e.getAttribute('aria-label')||e.placeholder||e.name||e.id||'').slice(0,80),
+            value:sens?undefined:String(e.value||'').slice(0,60)};});
+      return {title:document.title,heads,actions,fields,
+        scroll:{y:Math.round(scrollY),h:document.documentElement.scrollHeight,vh:innerHeight}};
+    }""")
+    lines = [f"url: {page.url}", f"title: {d['title']}",
+             f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})"]
+    if d["heads"]:
+        lines += ["--- headings ---", *d["heads"]]
+    if d["actions"]:
+        lines += ["--- actions ---", *[f"- {a}" for a in d["actions"]]]
+    if d["fields"]:
+        lines += ["--- fields ---", *[f"- {json.dumps(f, ensure_ascii=False, separators=(',', ':'))}"
+                                       for f in d["fields"]]]
+    return ctx.wrap("\n".join(lines), page.url)
 
 
 @tool(group="dom", scope="browser.read", security="Reads links only; untrusted fence.")
