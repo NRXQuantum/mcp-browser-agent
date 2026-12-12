@@ -26,6 +26,8 @@ Development only
 - pytest (MIT), pytest-asyncio (Apache-2.0), httpx (BSD-3-Clause), ruff (MIT)
 
 Design inspiration (ideas only, no code copied)
+- adityasasidhar/browsercontrol - MIT - Copyright (c) 2026 Aditya Sasidhar - https://github.com/adityasasidhar/browsercontrol
+  (batch `act`, `verify` assertions, action-log -> Playwright codegen, table extraction: concepts re-implemented here)
 - microsoft/playwright-mcp - Apache-2.0 - accessibility-snapshot / ref based interaction model
 - browser-use/browser-use - MIT - agent-oriented element indexing
 - puppeteer-extra-plugin-stealth - MIT - Copyright (c) berstend - browser compatibility-patch ideas

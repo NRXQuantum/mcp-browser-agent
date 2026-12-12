@@ -1,3 +1,39 @@
+# v0.3.0
+
+Adds hybrid automation helpers while keeping every existing security control. The
+**163-test** suite passes in the audit environment (Android/Termux aarch64, Python
+3.14, system Chromium).
+
+## New tools (group `automation`, 6 tools)
+- `act` — run up to 25 allow-listed steps in one call. Every step is dispatched
+  through `Runtime.call`, so it keeps its own URL guard, SAFE approval, audit entry,
+  rate-limit slot, pause/take-over handling and kill-switch check. Nested `act`, JS
+  evaluation, downloads, uploads, cookies and policy changes are rejected.
+- `verify` — PASS/FAIL checks for visible text, URL, title or selector count; a failed
+  check does not raise. Passing checks become `expect()` lines in exported tests.
+- `macro_status` / `macro_export` / `macro_clear` — record only successful calls, turn
+  snapshot refs into stable locators at record time, mask secrets (they become
+  `REPLAY_SECRET_n` env vars), redact navigation URLs, and export a Playwright script
+  or pytest test. `save_as` writes a new 0600 file under `<data_dir>/macros/`.
+- `extract_table` — extract the Nth HTML or ARIA table as markdown, CSV or JSON;
+  output is fenced as untrusted page content.
+
+## Implementation
+- `src/mcp_browser_agent/recorder.py` — new recorder + code generator.
+- `src/mcp_browser_agent/tools/automation.py` — new tools.
+- `src/mcp_browser_agent/runtime.py` — three small hooks; only successful calls are
+  recorded.
+- `tests/test_automation.py` — 8 tests, including URL-guard refusal inside `act`,
+  failed-step exclusion, secret/URL redaction, password values never used as locators,
+  and table formats.
+- Docs: `docs/AUTOMATION.md`, regenerated `docs/TOOLS.md` (136 tools, 16 groups),
+  README/NOTICE credits.
+
+Credits: ideas adapted from
+[adityasasidhar/browsercontrol](https://github.com/adityasasidhar/browsercontrol)
+(MIT, © 2026 Aditya Sasidhar). No code was copied; the implementation was written for
+this project's security model.
+
 # v0.2.0
 
 Adds separate, human-only add-ons while keeping the security model and all

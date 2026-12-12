@@ -2,8 +2,9 @@
 
 A **security-first MCP server** that lets an AI agent drive a real (sandboxed) Chromium browser — search, navigate, click, type, fill forms, download, test — while you **watch live from a separate authenticated URL, pause or STOP it, and take over the mouse and keyboard at any moment**.
 
-* 130 tools: **26 core** (always on) + **104 enabled by default** in 15 groups (cookies, storage, downloads, forms, network, emulation, dom, media, OCR, testing, productivity, …); disable any tool or group in the live view. [Tool reference](docs/TOOLS.md)
+* 136 tools: **26 core** (always on) + **110 enabled by default** in 16 groups (automation, cookies, storage, downloads, forms, network, emulation, dom, media, OCR, testing, productivity, …); disable any tool or group in the live view. [Tool reference](docs/TOOLS.md)
 * **SAFE mode (default)**: asks you before sensitive actions. **FULL CONTROL mode**: explicit opt-in, no per-action prompts, scoped, still audited and stoppable.
+* **Automation helpers**: `act` runs up to 25 allow-listed steps in one call (each step still goes through the guard/approval/audit/rate-limit pipeline), `verify` returns PASS/FAIL checks, `macro_status`/`macro_export` turn successful steps into a Playwright script or pytest test (secrets become `REPLAY_SECRET_n` env vars), and `extract_table` returns HTML/ARIA tables as markdown, CSV or JSON. [Automation details](docs/AUTOMATION.md)
 * **Agent ergonomics**: click by visible label/role (`click_el`) instead of guessing coordinates, wait for text/URL/DOM idle with `wait_until`, type real newlines and emoji with `type_multiline`, scope clicks to the correct visible dialog, and check a page with `find_elements`/`page_digest` instead of a screenshot. A stale ref is re-attached only when its element signature matches exactly; `session_guard`/`recover_page` handle a blank tab or login wall.
 * **Separate add-ons** (human-only, never reachable by the agent): token-free MCP access for connectors that cannot send headers, a runtime FULL CONTROL switch, and a one-click Cloudflare tunnel with a correct Host header for the configured port. [Add-ons](docs/ADDONS.md)
 * **Live view on desktop and mobile**: shared control (you can click/tap/type at any time; the agent waits while your finger or button is down), plus pause/stop and an explicit **Take over** for exclusive control. Touch gestures, long-press/hold, an automatic on-screen keyboard and a bottom-sheet control panel.
@@ -132,7 +133,7 @@ Because shared mode reuses the live-view listener, `host`, TLS (`--tls-cert/--tl
 running, both public Origins are accepted for the live view while they run (each tunnel is an explicit human action).
 
 ### Configuration file, environment and flags
-The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.2.0 example:
+The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.3.0 example:
 ```yaml
 # config.yaml — run with: mcp-browser-agent serve --config config.yaml
 host: 127.0.0.1              # keep loopback (a non-loopback bind forces TLS)
@@ -278,7 +279,7 @@ It asks first (a non-interactive run points you at `mcp-browser-agent update --y
 Enabling FULL CONTROL at runtime requires the `full-control` add-on plus typing `ENABLE FULL CONTROL` in the authenticated live view; a red banner is then shown permanently and a warning is printed/audited. Only you can switch modes — there is no agent tool for it, and page text cannot trigger it. Without the add-on, the server stays SAFE unless started with `--trusted`.
 
 ## Tools & plugins
-Core: navigate, reload (hard), back/forward, stop, search (8 engines), snapshot, screenshot (region + scale), click/double/right, click_el (label/role), type_text, type_multiline, press_key, scroll, hover, wait_for, wait_until, get_text, tab list/new/switch/close, `check_verification`, `list_tools`, `request_tool_enable`, `get_status`. Built-in groups (all on by default; disable any): `interaction forms dom search_engines tabs_extra cookies storage downloads network emulation session media ocr productivity testing`.
+Core: navigate, reload (hard), back/forward, stop, search (8 engines), snapshot, screenshot (region + scale), click/double/right, click_el (label/role), type_text, type_multiline, press_key, scroll, hover, wait_for, wait_until, get_text, tab list/new/switch/close, `check_verification`, `list_tools`, `request_tool_enable`, `get_status`. Built-in groups (all on by default; disable any): `automation interaction forms dom search_engines tabs_extra cookies storage downloads network emulation session media ocr productivity testing`.
 ```bash
 mcp-browser-agent serve --enable-tools cookies,forms        # or config enabled_tools, or live view, or agent request (you approve)
 mcp-browser-agent tools                                      # list with risk/scope
@@ -294,7 +295,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * **Not covered**: DNS-rebinding races, sub-resource redirect hops (top-level navigations are re-validated), pattern-based JS guard, best-effort harm detection — see the limitations list.
 
 ## Testing & results
-`pip install -e ".[dev]" && playwright install chromium && pytest` — **155 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
+`pip install -e ".[dev]" && playwright install chromium && pytest` — **163 passed** in this audit (Termux/aarch64, Python 3.14, system Chromium):
 * 47 unit/security: URL guard (26 blocked-URL cases incl. `2130706433`, `0x7f.1`, IPv4-mapped IPv6, metadata, credentials-in-URL, DNS-to-private, loopback opt-out), domain matching, sanitiser, audit redaction & tamper detection, download/magic-byte classification, upload sniffing (media/PDF/text only, mismatched or active content rejected), sinkhole/tracker block grouping (top-level and LAN blocks stay visible), config precedence, CLI loopback flags, no-shell check.
 * 25 browser end-to-end (real Chromium, local fixture site): SAFE approvals (domain, password, login submit, download), FULL CONTROL without prompts and scope enforcement, kill switch (incl. in-flight cancel), pause/takeover blocking, redirect → control-port blocked, executable & disguised-ELF downloads blocked, upload path escape blocked, human-file attach to a label/form/file input or a real CDP drag-and-drop zone, session save/restore masking & path containment, script guard, prompt-injection fencing, all built-in tools on and disable/re-enable flow, and screen recording (fixed clip + start/stop, element/region capture, custom fps/bitrate/scale, storyboard and `video_frames` range, validation).
 * 12 live-view: unauthenticated/CSRF/bad-Host/bad-Origin rejection, cookie flags, CSP/no-CORS, rate limit, lockout, mode-switch phrase, approvals & plugin approval via API, human uploads (auth, type/size/quota limits, traversal flattening, image preview, human-only delete), WebSocket auth + frames/cursor/click events, shared input, human touch holding new agent actions until release, and a **real-browser UI test** (fragment login, watch, shared click/typing, STOP, Full Control modal). The dynamic Origin of the opt-in live tunnel is covered too.
@@ -305,6 +306,7 @@ Read [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) (threat model, layers, lim
 * 5 installer/launcher: Termux add-on/tunnel flag hand-off, public MCP/live-view URL display, stale `DevToolsActivePort` handling, a launcher wrapper that still runs when the source tree loses its executable bit, and `--update` re-exec.
 * 9 self-update: revision comparison, `--check`/`--yes`, interactive decline, `.mba-rev` stamping, and clean failure on network/installer errors.
 * 4 MCP protocol: real stdio client and bearer-authenticated streamable-HTTP client.
+* 8 automation: `act` batching through the full pipeline (including URL-guard refusal), `verify` PASS/FAIL and recorded assertions, macro export with secret masking, failed steps not recorded, password values never used as locators, and `extract_table` markdown/CSV/JSON.
 Not run by hand in this audit: macOS, Windows, headed mode and real-world sites (tests use local fixtures, not the internet); automated tests use a fake `cloudflared` rather than Cloudflare. This audit additionally verified a **real** public quick tunnel for both the token-free MCP endpoint and the opt-in authenticated live view; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). `python scripts/make_screenshots.py` regenerates the screenshots.
 
 ## Credits / Acknowledgements
@@ -319,4 +321,4 @@ Not run by hand in this audit: macOS, Windows, headed mode and real-world sites 
 | cryptography | Apache-2.0 / BSD-3-Clause | © PyCA | self-signed TLS |
 | Pillow, pytesseract (optional) | HPND, Apache-2.0 | © contributors | media/OCR extras |
 | FFmpeg (optional, system binary) | LGPL/GPL (build-dependent) | © the FFmpeg developers | MP4/WebM screen-recording encoding |
-Design ideas only (no code copied) from [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) (Apache-2.0), [browser-use](https://github.com/browser-use/browser-use) (MIT), [puppeteer-extra-plugin-stealth](https://github.com/berstend/puppeteer-extra/tree/master/packages/puppeteer-extra-plugin-stealth) (MIT) and [Xetera/ghost-cursor](https://github.com/Xetera/ghost-cursor) (MIT, © Xetera) for human-like pointer paths. Full list: [NOTICE](NOTICE). This project: MIT, see [LICENSE](LICENSE).
+Design ideas only (no code copied) from [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) (Apache-2.0), [browser-use](https://github.com/browser-use/browser-use) (MIT), [puppeteer-extra-plugin-stealth](https://github.com/berstend/puppeteer-extra/tree/master/packages/puppeteer-extra-plugin-stealth) (MIT) and [Xetera/ghost-cursor](https://github.com/Xetera/ghost-cursor) (MIT, © Xetera) for human-like pointer paths. `act`, `verify`, macro/codegen export and `extract_table` are independent re-implementations of ideas from [adityasasidhar/browsercontrol](https://github.com/adityasasidhar/browsercontrol) (MIT, © 2026 Aditya Sasidhar). Full list: [NOTICE](NOTICE). This project: MIT, see [LICENSE](LICENSE).

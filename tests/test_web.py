@@ -397,7 +397,10 @@ async def test_live_view_ui_in_real_browser(live, site, tmp_path):
                 break
             await asyncio.sleep(0.1)
         await pg.keyboard.type("Zed")
-        await asyncio.sleep(0.6)
+        for _ in range(30):                                                    # let the last remote keystroke arrive
+            if await remote.input_value("#name") == "Zed":
+                break
+            await asyncio.sleep(0.1)
         assert await remote.input_value("#name") == "Zed"                      # real takeover through the UI
         await pg.click("#btnStop")
         await until(pg, '() => ' + "document.getElementById('status').innerText.includes('STOPPED')")

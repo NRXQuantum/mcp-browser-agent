@@ -13,6 +13,7 @@ from .addons import AddonManager
 from .audit import AuditLog
 from .config import Settings
 from .plugins import Registry, ToolSpec
+from .recorder import Recorder
 from .state import State
 from .tunnel import TunnelManager
 from .urlguard import Blocked, UrlGuard, is_sensitive_host, match_domain
@@ -72,6 +73,7 @@ class Runtime:
         self.browser: Any = None
         self._calls = collections.deque(maxlen=2000)
         self.on_tools_changed: Callable[[], None] = lambda: None
+        self.recorder = Recorder()      # macro recorder: successful calls only (see recorder.py)
         self.addons = AddonManager(self)
         self.tunnel = TunnelManager(self)
         self.registry.load_builtin()
@@ -235,6 +237,7 @@ class Runtime:
                 ctx.decision = "approved"
             elif self.mode == "trusted":
                 ctx.decision = "auto(trusted)"
+            rec_desc = await self.recorder.describe(self, spec, kwargs)
             inner = asyncio.ensure_future(spec.fn(ctx, **kwargs))
             self.inflight.add(inner)
             try:
@@ -249,7 +252,12 @@ class Runtime:
                 raise ToolError(f"{spec.name} timed out after {spec.timeout}s")
             if inner.cancelled():
                 raise ToolError("Action cancelled by the user's kill switch.")
-            return inner.result()
+            result = inner.result()
+            try:
+                self.recorder.add(spec, kwargs, ctx._secret_args, rec_desc)
+            except Exception:
+                pass   # the recorder is best-effort and must never turn a successful action into an error
+            return result
         except (Denied, Blocked) as e:
             status, err = "denied" if isinstance(e, Denied) else "blocked", str(e)
             raise ToolError(err) from None
