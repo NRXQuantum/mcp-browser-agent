@@ -1,2 +1,2 @@
 """mcp-browser-agent: a security-first MCP server for browser control with a live view."""
-__version__ = "0.3.1"
+__version__ = "0.3.2"

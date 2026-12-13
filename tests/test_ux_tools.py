@@ -239,3 +239,65 @@ async def test_screenshot_region_and_scale(ux, ux_site):
     assert png_size(shot.data) == (100, 50)
     small = await call(rt, "screenshot", x=0, y=0, width=100, height=50, scale=0.5)
     assert png_size(small.data) == (50, 25)
+
+
+async def test_snapshot_full_keeps_headers(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    out = await call(rt, "snapshot", mode="full")
+    assert "--- elements (ref | tag/type | name | extra) ---" in out
+    assert "--- visible text ---" in out
+
+
+async def test_snapshot_auto_is_compact_then_diff(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    first = await call(rt, "snapshot")
+    assert "--- elements (ref | tag/type | name) ---" in first
+    assert "unchanged" not in first
+
+    page = await rt.browser.active_page()
+    await page.evaluate("""() => {
+        const b = document.createElement('button');
+        b.textContent = 'Brand new';
+        document.body.appendChild(b);
+        const a = document.querySelector('#alpha');
+        if (a) a.remove();
+    }""")
+    second = await call(rt, "snapshot")
+    assert "unchanged (same refs)" in second
+    assert "+ [" in second and "- [" in second
+    assert "--- visible text ---" not in second
+    assert "(new document" not in second
+
+
+async def test_snapshot_diff_falls_back_after_navigation(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    await call(rt, "snapshot")
+    await call(rt, "navigate", url=ux_site + "/ux2")
+    out = await call(rt, "snapshot")
+    assert "unchanged" not in out
+    assert "--- elements (ref | tag/type | name) ---" in out
+
+
+async def test_snapshot_compact_is_shorter_than_full(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    full = await call(rt, "snapshot", mode="full")
+    compact = await call(rt, "snapshot", mode="compact")
+    assert len(compact) < len(full)
+    assert "--- visible text ---" not in compact
+
+
+async def test_snapshot_refs_stay_usable_after_diff(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    await call(rt, "snapshot", mode="full")
+    page = await rt.browser.active_page()
+    ref = await page.get_attribute("#visible", "data-mba-ref")
+    diff = await call(rt, "snapshot")
+    assert "unchanged (same refs)" in diff
+    out = await call(rt, "click", ref=ref)
+    assert "Clicked" in out
+    assert await page.text_content("#out") == "visible"

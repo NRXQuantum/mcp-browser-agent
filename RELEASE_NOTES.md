@@ -1,3 +1,18 @@
+# v0.3.2
+
+Token-efficient snapshots (ideas from adityasasidhar/browsercontrol, MIT; no code copied).
+
+- `snapshot` gained `mode`: `auto` (default), `full`, `compact`, `diff`. `full` is the
+  previous output, byte for byte.
+- `compact` lists at most 40 elements as `[ref] tag/type | name` and keeps 800 characters of
+  page text instead of 6,000, with an explicit truncation hint.
+- `diff` lists only refs added or removed since the last snapshot of the same document; new
+  elements are capped at 40 and removed ones at 10, with an "and N more" line.
+- The diff baseline is per tab and resets on a navigation, URL change or new tab, so the first
+  snapshot of a page is always a listing, never a guessed diff.
+- On a real page the full snapshot was about 3,600 tokens, a compact one about 700, and a diff
+  about 150–300. Pass `mode="full"` for the old output.
+
 # v0.3.1
 
 Reliability fixes for real-site actions, based on a real audit log. The

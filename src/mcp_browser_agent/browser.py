@@ -410,6 +410,7 @@ class BrowserManager:
         self._ref_current_page: Page | None = None
         self._ref_current_gen = -1
         self._ref_current_url = ""                        # catches a navigation event that has not fired yet
+        self._shown: dict[Page, tuple[int, str, set[int]]] = {}  # per-tab: generation, url, refs last shown
         self._recover_seq = 0                             # high, collision-free refs for cross-navigation recovery
         self.pinned: set[Page] = set()
         self._tmp_profile: str | None = None
@@ -759,6 +760,7 @@ class BrowserManager:
     def _on_close(self, page: Page) -> None:
         self._screen_sessions.pop(page, None)
         self._page_gen.pop(page, None)
+        self._shown.pop(page, None)
         if self._ref_current_page is page:
             self._ref_current_page = None
             self._ref_current = {}
@@ -907,6 +909,29 @@ class BrowserManager:
         self._ref_current_page = page
         self._ref_current_gen = gen
         self._ref_current_url = page.url
+
+    def snapshot_baseline(self, page: Page) -> set[int] | None:
+        """Refs last shown for this tab, or None when the document changed since."""
+        entry = self._shown.get(page)
+        if entry is None:
+            return None
+        gen, url, refs = entry
+        if gen != self._page_gen.get(page, 0) or url != page.url:
+            return None
+        return set(refs)
+
+    def remember_shown(self, page: Page, els: list[dict]) -> None:
+        """Record which refs a snapshot listed, so the next one can be a diff."""
+        refs = {int(e["ref"]) for e in els if str(e.get("ref", "")).isdigit()}
+        self._shown[page] = (self._page_gen.get(page, 0), page.url, refs)
+
+    def ref_signatures(self, page: Page) -> dict[int, dict]:
+        """Copy of the remembered ref signatures for this page's current document."""
+        if (self._ref_current_page is not page
+                or self._ref_current_gen != self._page_gen.get(page, 0)
+                or self._ref_current_url != page.url):
+            return {}
+        return {ref: dict(sig) for ref, sig in self._ref_current.items()}
 
     async def _revive_ref(self, page: Page, ref: int, *, across_nav: bool = False) -> str | None:
         """Re-attach `ref` to the unique element that still matches its recorded signature.

@@ -266,22 +266,72 @@ async def stop_loading(ctx) -> str:
     return "Stopped."
 
 
+def _short_label(e: dict) -> str:
+    """tag/type, the shortest stable description of an element or signature."""
+    return f"{e['tag']}{'/' + e['type'] if e.get('type') else ''}"
+
+
 @tool(group="core", scope="browser.read", core=True,
       security="Output is page-controlled, so it is fenced as untrusted and scanned for injection phrases. Password/card values are never returned.")
-async def snapshot(ctx, max_elements: int = 80) -> str:
-    """Page title, visible text and numbered interactive elements. Use `ref` numbers with click/type_text."""
+async def snapshot(ctx, max_elements: int = 80,
+                   mode: Literal["auto", "full", "compact", "diff"] = "auto") -> str:
+    """Page title, visible text and numbered interactive elements (mode: auto, full, compact or diff). Use `ref` numbers with click/type_text.
+
+    full = the complete listing, compact = a short listing, diff = only refs added or removed
+    since the last snapshot of this document, auto = diff when safe, else compact.
+    """
     page = await ctx.page()
-    d = await _fresh_snapshot(page, max(1, min(max_elements, 300)))
+    d = await _fresh_snapshot(page, 300)
     ctx.browser.remember_refs(page, d["els"])
-    lines = [f"title: {d['title']}", f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})",
-             "--- elements (ref | tag/type | name | extra) ---"]
-    for e in d["els"]:
-        extra = " ".join(f"{k}={v}" for k, v in e.items()
-                         if k in ("href", "value", "sensitive", "checked", "disabled") and v is not None)
-        lines.append(f"[{e['ref']}] {e['tag']}{'/' + e['type'] if e['type'] else ''}{'/' + e['role'] if e['role'] else ''}"
-                     f" | {e['name']} | {extra}{'' if e['inView'] else ' (offscreen)'}")
-    lines += ["--- visible text ---", d["text"]]
-    return f"url: {page.url}\n" + ctx.wrap("\n".join(lines), page.url)
+    els = d["els"]
+    baseline = ctx.browser.snapshot_baseline(page) if mode in ("auto", "diff") else None
+    lines: list[str] = []
+
+    if mode == "full":
+        for e in els[:max(1, min(max_elements, 300))]:
+            extra = " ".join(f"{k}={v}" for k, v in e.items()
+                             if k in ("href", "value", "sensitive", "checked", "disabled") and v is not None)
+            lines.append(f"[{e['ref']}] {e['tag']}{'/' + e['type'] if e['type'] else ''}{'/' + e['role'] if e['role'] else ''}"
+                         f" | {e['name']} | {extra}{'' if e['inView'] else ' (offscreen)'}")
+        lines = [f"title: {d['title']}",
+                 f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})",
+                 "--- elements (ref | tag/type | name | extra) ---", *lines,
+                 "--- visible text ---", d["text"]]
+    elif baseline is not None:
+        current = {int(e["ref"]) for e in els if str(e.get("ref", "")).isdigit()}
+        new = [e for e in els if str(e.get("ref", "")).isdigit() and int(e["ref"]) not in baseline]
+        gone = sorted(baseline - current)
+        sigs = ctx.browser.ref_signatures(page)
+        lines.append(f"{len(current)} interactive elements: +{len(new)} new, -{len(gone)} gone, "
+                     f"{len(current & baseline)} unchanged (same refs).")
+        for e in new[:40]:
+            lines.append(f"+ [{e['ref']}] {_short_label(e)} | {e['name']}")
+        if len(new) > 40:
+            lines.append(f"+ ... and {len(new) - 40} more new")
+        for ref in gone[:10]:
+            sig = sigs.get(ref) or {}
+            lines.append(f"- [{ref}] {_short_label(sig) if sig.get('tag') else '?'} | {sig.get('name') or '?'}")
+        if len(gone) > 10:
+            lines.append(f"- ... and {len(gone) - 10} more gone")
+    else:
+        if mode == "diff":
+            lines.append("(new document: compact listing instead of a diff)")
+        limit = max(1, min(max_elements, 40))
+        lines += [f"title: {d['title']}",
+                  f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})",
+                  "--- elements (ref | tag/type | name) ---"]
+        for e in els[:limit]:
+            lines.append(f"[{e['ref']}] {_short_label(e)} | {e['name']}{'' if e['inView'] else ' (offscreen)'}")
+        if len(els) > limit:
+            lines.append(f"... and {len(els) - limit} more (use find_elements to filter)")
+        text = d["text"] or ""
+        lines += ["--- text ---", text[:800]]
+        if len(text) > 800:
+            lines.append("(text truncated; use get_text for the full page)")
+
+    body = "\n".join(lines)
+    ctx.browser.remember_shown(page, els)
+    return f"url: {page.url}\n" + ctx.wrap(body, page.url)
 
 
 @tool(group="core", scope="browser.read", core=True, security="Screenshots may show sensitive on-screen data; returned only to the connected agent.")
