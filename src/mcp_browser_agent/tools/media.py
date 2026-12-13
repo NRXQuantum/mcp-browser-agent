@@ -260,7 +260,9 @@ def _encode(rec: _Recording) -> list:
     tmp_out = rec.dir / f"out.{fmt}"
     taken: list[tuple[Path, float]]
     if fmt in ("mp4", "webm"):
-        vf = []
+        # x264/VP9 reject odd frame dimensions ("Invalid argument" from libx264). Record a
+        # cropped region or a phone viewport can easily be odd, so always round both sides.
+        vf = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
         if rec.scale_width:
             even = rec.scale_width - (rec.scale_width % 2)
             vf = ["-vf", f"scale={even}:-2"]

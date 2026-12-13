@@ -54,6 +54,28 @@ async def test_dns_rebinding_style_name_resolving_to_private(monkeypatch):
         await g.check("https://evil-rebind.example/")
 
 
+async def test_dns_transient_failure_is_retried_once(monkeypatch):
+    import asyncio
+    import socket
+    g = UrlGuard()
+    calls = 0
+
+    async def flaky(self, host, port, **kw):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise socket.gaierror(-2, "Temporary failure in name resolution")
+        return [(2, 1, 6, "", ("93.184.216.34", 0))]
+    monkeypatch.setattr(asyncio.get_running_loop().__class__, "getaddrinfo", flaky)
+    assert await g.check("https://example.com/") == "example.com"
+    assert calls == 2
+
+
+async def test_dns_sinkhole_answer_is_explained_and_blocked():
+    with pytest.raises(Blocked, match="sinkhole"):
+        await UrlGuard().check("http://0.0.0.0/")
+
+
 def test_human_mouse_path_is_curved_and_lands_exactly():
     import math
     import random

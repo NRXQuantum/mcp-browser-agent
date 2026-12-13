@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from conftest import call, make_runtime
+from conftest import PNG, call, make_runtime
 from mcp_browser_agent.runtime import ToolError
 
 
@@ -14,17 +14,29 @@ def png_size(data: bytes) -> tuple[int, int]:
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     return struct.unpack(">II", data[16:24])
 
+
 PAGE = b"""<html><head><title>UX Fixture</title></head><body>
 <h1>Headline</h1>
 <div id=out>none</div>
 <button id=alpha onclick="document.getElementById('out').textContent='alpha'">Alpha</button>
+<button id=edit aria-label="Edit" onclick="document.getElementById('out').textContent='edit'">&#9998;</button>
+<input id=composer placeholder="What's on your mind">
+<button id=hidden style="display:none" onclick="document.getElementById('out').textContent='hidden'">Visible only</button>
+<button id=visible onclick="document.getElementById('out').textContent='visible'">Visible only</button>
 <button id=save1 onclick="document.getElementById('out').textContent='main'">Save changes</button>
+<button onclick="document.getElementById('out').textContent='generic'">Save without id</button>
 <textarea id=post></textarea>
 <div id=ce contenteditable="true" style="width:300px;min-height:60px;border:1px solid #999"></div>
 <div role="dialog" id="ghost" style="width:0;height:0;overflow:hidden"><button>Ghost action</button></div>
 <div role="dialog" aria-label="Save dialog" id="dlg" style="width:320px;height:180px;background:#eee">
   <button id=save2 onclick="document.getElementById('out').textContent='dialog'">Save changes</button>
 </div>
+</body></html>"""
+
+PAGE2 = b"""<html><head><title>UX Fixture 2</title></head><body>
+<div id=out>none</div>
+<button id=alpha onclick="document.getElementById('out').textContent='alpha2'">Alpha 2</button>
+<button onclick="document.getElementById('out').textContent='generic2'">Save without id</button>
 </body></html>"""
 
 SLOW = b"""<html><head><title>Slow</title></head><body><div id=x>loading</div>
@@ -40,7 +52,7 @@ LOGIN = b"""<html><head><title>Login</title></head><body>
 <form onsubmit="return false"><input name=user><input name=pw type=password>
 <button type=submit>Sign in</button></form></body></html>"""
 
-ROUTES = {"/ux": PAGE, "/slow": SLOW, "/multi": MULTI, "/login": LOGIN}
+ROUTES = {"/ux": PAGE, "/ux2": PAGE2, "/slow": SLOW, "/multi": MULTI, "/login": LOGIN}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -118,6 +130,63 @@ async def test_wait_until_text_and_timeout(ux, ux_site):
         await call(rt, "wait_until", text="__never__", timeout=0.6)
 
 
+async def test_wait_for_and_until_see_placeholder_and_aria_label(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    assert "Done waiting" in await call(rt, "wait_for", text="What's on your mind", timeout=2)
+    assert "Done waiting" in await call(rt, "wait_for", text="Edit", timeout=2)
+    assert "Matched" in await call(rt, "wait_until", text="What's on your mind", timeout=2)
+    assert "Matched" in await call(rt, "wait_until", selector="#composer", timeout=2)
+
+
+async def test_click_el_falls_back_to_placeholder_and_aria_label(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    msg = await call(rt, "click_el", label="What's on your mind")
+    assert "Clicked" in msg
+    page = await rt.browser.active_page()
+    assert await page.evaluate("document.activeElement && document.activeElement.id") == "composer"
+    await call(rt, "click_el", label="Edit", role="button")
+    assert (await page.text_content("#out")) == "edit"
+
+
+async def test_click_prefers_the_visible_text_match(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    # The first "Visible only" button is display:none; clicking it used to time out.
+    msg = await call(rt, "click", selector="text=Visible only")
+    assert "Clicked" in msg
+    page = await rt.browser.active_page()
+    assert (await page.text_content("#out")) == "visible"
+
+
+async def test_ref_from_before_navigation_recovers_only_a_strong_identity(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    await call(rt, "snapshot")
+    page = await rt.browser.active_page()
+    strong = await page.get_attribute("#alpha", "data-mba-ref")
+    await call(rt, "navigate", url=ux_site + "/ux2")
+    await call(rt, "click", ref=strong)                 # id=alpha is a unique strong identity
+    assert (await page.text_content("#out")) == "alpha2"
+
+    # Re-snapshot on /ux2, then try a ref that only had a generic label: never clicked blindly.
+    await call(rt, "snapshot")
+    weak2 = await page.get_by_role("button", name="Save without id", exact=True).get_attribute("data-mba-ref")
+    await call(rt, "navigate", url=ux_site + "/ux")
+    with pytest.raises(ToolError, match="before a navigation"):
+        await call(rt, "click", ref=weak2)
+    assert (await page.text_content("#out")) == "none"
+
+
+async def test_missing_upload_lists_allowed_names(ux, ux_site):
+    rt, _ = ux
+    await call(rt, "navigate", url=ux_site + "/ux")
+    (rt.settings.uploads_dir / "known.png").write_bytes(PNG)
+    with pytest.raises(ToolError, match="available: known.png"):
+        await call(rt, "upload_file", filename="missing.png", selector="#composer")
+
+
 async def test_type_multiline_keeps_newlines_and_emoji(ux, ux_site):
     rt, _ = ux
     await call(rt, "navigate", url=ux_site + "/ux")
@@ -132,7 +201,6 @@ async def test_type_multiline_keeps_newlines_and_emoji(ux, ux_site):
 
 async def test_upload_refuses_ambiguous_inputs_and_verifies_attachment(ux, ux_site):
     rt, _ = ux
-    from conftest import PNG
     await call(rt, "navigate", url=ux_site + "/multi")
     (rt.settings.uploads_dir / "photo.png").write_bytes(PNG)
     with pytest.raises(ToolError, match="visible file inputs"):

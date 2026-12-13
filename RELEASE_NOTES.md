@@ -1,3 +1,53 @@
+# v0.3.1
+
+Reliability fixes for real-site actions, based on a real audit log. The
+**171-test** suite passes in the audit environment (Android/Termux aarch64,
+Python 3.14, system Chromium).
+
+## Why actions were failing
+- Text waits used `get_by_text(...)`, so labels that live in `aria-label`,
+  `placeholder` or `title` (Facebook's composer, icon buttons) never matched.
+- A selector/text could match a hidden pre-rendered duplicate first, so
+  `scroll_into_view_if_needed` timed out even though a visible copy existed.
+- A snapshot `ref` was used after navigation; refs are page-specific and the
+  page number can be reused, so the action failed (or could target the wrong
+  element).
+- A navigation during `snapshot`/`wait_until` raised
+  "Execution context was destroyed".
+- Heavy pages (Fiverr, Facebook) hit the 30s `domcontentloaded` deadline even
+  though the page had already opened.
+- A transient mobile DNS failure was treated as a hard block; `0.0.0.0`
+  DNS-sinkhole answers looked like an SSRF error.
+- `record_video` failed on odd-width regions because x264 rejects odd frame
+  dimensions.
+- Missing upload filenames did not tell the agent which files are allowed.
+
+## Fixes
+- `wait_for`/`wait_until` now match visible `innerText` **and**
+  `aria-label`/`placeholder`/`title`/`alt`/non-password `value`, in the main
+  document and child frames.
+- `click`/`type_text`/`type_multiline` choose the first **visible** selector
+  match, and `click_locator` reports a clear hidden-element error instead of
+  waiting out the scroll timeout.
+- `click_el` falls back to `aria-label`/`placeholder`/`title` and non-exact
+  names, and a failed match lists nearby visible labels (fenced as untrusted).
+- Refs are tracked per tab; a ref from before a navigation is only revived
+  when it has a unique strong identity (`id` or `href`), otherwise the tool
+  asks for a fresh snapshot. A navigation in another tab no longer stales the
+  current tab.
+- `snapshot` retries once after an execution-context/navigation race;
+  `wait_until` retries its idle check.
+- `navigate`/`reload`/`go_back`/`go_forward` return partial success when the
+  URL already changed and the page is still loading, instead of a false error.
+- `screenshot` retries once after a compositor timeout.
+- DNS resolution retries once after a transient resolver failure; sinkhole
+  answers (`0.0.0.0`, `::`) get an explicit, still-blocked message.
+- Video encoding always rounds frames to even dimensions.
+- Upload/download file errors list the allowed filenames and the sandbox path.
+
+Tests: 7 new reliability tests (text/attribute waits, visible-match click,
+strong-identity stale refs, DNS retry/sinkhole, odd-size video, upload hint).
+
 # v0.3.0
 
 Adds hybrid automation helpers while keeping every existing security control. The

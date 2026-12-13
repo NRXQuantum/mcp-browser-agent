@@ -405,9 +405,12 @@ class BrowserManager:
         self.downloads: list[dict] = []
         self.history: list[dict] = []
         self.last_good_url: str | None = None    # last non-blank http(s) page, for recover_page
-        self._ref_sigs: dict[str, dict[int, dict]] = {}   # page URL -> ref -> element signature
-        self._ref_gen: dict[str, int] = {}                # page URL -> navigation generation
-        self._nav_gen = 0
+        self._page_gen: dict[Page, int] = {}              # per-tab generation (a nav in tab B must not stale tab A's refs)
+        self._ref_current: dict[int, dict] = {}           # latest refs handed out on _ref_current_page
+        self._ref_current_page: Page | None = None
+        self._ref_current_gen = -1
+        self._ref_current_url = ""                        # catches a navigation event that has not fired yet
+        self._recover_seq = 0                             # high, collision-free refs for cross-navigation recovery
         self.pinned: set[Page] = set()
         self._tmp_profile: str | None = None
         self.user_keys = 0
@@ -755,6 +758,11 @@ class BrowserManager:
 
     def _on_close(self, page: Page) -> None:
         self._screen_sessions.pop(page, None)
+        self._page_gen.pop(page, None)
+        if self._ref_current_page is page:
+            self._ref_current_page = None
+            self._ref_current = {}
+            self._ref_current_gen = -1
         if page in self.pages:
             self.pages.remove(page)
         self.pinned.discard(page)
@@ -774,7 +782,7 @@ class BrowserManager:
     def _nav_event(self, page: Page, frame) -> None:
         """Synchronous half of framenavigated: bump the ref generation before scheduling work."""
         if frame == page.main_frame:
-            self._nav_gen += 1
+            self._page_gen[page] = self._page_gen.get(page, 0) + 1
         asyncio.ensure_future(self._on_nav(page, frame))
 
     async def _on_nav(self, page: Page, frame) -> None:
@@ -889,29 +897,49 @@ class BrowserManager:
         keys = ("tag", "type", "role", "name", "href", "id")
         sigs = {int(e["ref"]): {k: e.get(k) for k in keys}
                 for e in els if str(e.get("ref", "")).isdigit()}
-        if len(self._ref_sigs) > 50:
-            self._ref_sigs = {page.url: sigs}
-            self._ref_gen = {page.url: self._nav_gen}
+        gen = self._page_gen.get(page, 0)
+        if self._ref_current_page is page and self._ref_current_gen == gen and self._ref_current_url == page.url:
+            # Ref numbers only grow on one document, so merging keeps older refs usable
+            # after a second snapshot/find_elements call.
+            self._ref_current = {**self._ref_current, **sigs}
         else:
-            self._ref_sigs[page.url] = sigs
-            self._ref_gen[page.url] = self._nav_gen
+            self._ref_current = sigs
+        self._ref_current_page = page
+        self._ref_current_gen = gen
+        self._ref_current_url = page.url
 
-    async def _revive_ref(self, page: Page, ref: int) -> bool:
-        """Re-attach `ref` to the unique element that still matches its recorded signature."""
-        if self._ref_gen.get(page.url) != self._nav_gen:   # a navigation happened after the snapshot
-            return False
-        sig = self._ref_sigs.get(page.url, {}).get(ref)
+    async def _revive_ref(self, page: Page, ref: int, *, across_nav: bool = False) -> str | None:
+        """Re-attach `ref` to the unique element that still matches its recorded signature.
+
+        Returns the ref value actually attached, or None. Across a navigation we require a
+        strong identity (id or href) so a generic label such as "Save changes" can never
+        silently target a different record on the new page.
+        """
+        if self._ref_current_page is not page:
+            return None
+        sig = self._ref_current.get(ref)
         if not sig:
-            return False
+            return None
+        if across_nav:
+            if self._ref_current_gen == self._page_gen.get(page, 0) and self._ref_current_url == page.url:
+                return None
+            if not (sig.get("id") or sig.get("href")):
+                return None
+            attach = str(900_000_000 + self._recover_seq)
+            self._recover_seq += 1
+        else:
+            if self._ref_current_gen != self._page_gen.get(page, 0) or self._ref_current_url != page.url:
+                return None
+            attach = str(ref)
         try:
-            found = await page.evaluate(REF_RESOLVE_JS, [ref, sig])
+            found = await page.evaluate(REF_RESOLVE_JS, [ref, sig, attach])
         except Exception:
-            return False
+            return None
         if isinstance(found, dict) and found.get("ambiguous"):
             names = ", ".join(repr(n) for n in found["ambiguous"])
             raise ValueError(f"ref {ref} is stale and now matches more than one element ({names}); "
                              "take a fresh snapshot and pick the exact one")
-        return bool(isinstance(found, dict) and found.get("ok"))
+        return attach if isinstance(found, dict) and found.get("ok") else None
 
     async def locator(self, page: Page, ref: str | None = None, selector: str | None = None):
         if ref:
@@ -919,6 +947,23 @@ class BrowserManager:
                 raise ValueError("ref must be a number from the latest snapshot")
             num = int(ref)
             sel = f'[data-mba-ref="{num}"]'
+            stale = (self._ref_current_page is not page
+                     or self._ref_current_gen != self._page_gen.get(page, 0)
+                     or self._ref_current_url != page.url)
+            if stale:
+                # The snapshot was taken before a navigation. Resolve only a unique, strong
+                # identity; otherwise ask for a fresh snapshot instead of clicking a guess.
+                attach = await self._revive_ref(page, num, across_nav=True)
+                if attach:
+                    loc = page.locator(f'[data-mba-ref="{attach}"]').first
+                    try:
+                        await loc.wait_for(state="attached", timeout=3000)
+                    except Exception:
+                        pass
+                    else:
+                        return loc
+                raise ValueError(f"ref {ref} is from before a navigation (or was never issued on "
+                                 f"this page); take a fresh snapshot (refs are page-specific)") from None
         elif selector:
             sel = selector
         else:
@@ -929,15 +974,17 @@ class BrowserManager:
         except Exception:
             # A re-rendered widget can drop its data-mba-ref attribute while the element is
             # still there. Re-attach it only on a unique signature match (never guess).
-            if ref and await self._revive_ref(page, num):
-                loc = page.locator(sel).first
+            if ref and (attach := await self._revive_ref(page, num)):
+                loc = page.locator(f'[data-mba-ref="{attach}"]').first
                 try:
                     await loc.wait_for(state="attached", timeout=3000)
                 except Exception:
                     pass
                 else:
                     return loc
-            raise ValueError("element not found; take a fresh snapshot (refs change after navigation)") from None
+            where = repr(selector) if selector else f"ref {ref}"
+            raise ValueError(f"{where} not found on the current page (now {page.url}); "
+                             "if the page navigated or re-rendered, take a fresh snapshot") from None
         return loc
 
     async def info(self, loc) -> dict:
@@ -1109,6 +1156,14 @@ class BrowserManager:
         await page.mouse.click(x, y, button=button, click_count=count, delay=random.randint(30, 90))
 
     async def click_locator(self, page: Page, loc, button: str = "left", count: int = 1) -> None:
+        try:
+            if not await loc.is_visible():
+                raise ValueError("element is not visible (hidden or zero-size); "
+                                 "take a fresh snapshot or pick a visible match")
+        except ValueError:
+            raise
+        except Exception:
+            pass
         await loc.scroll_into_view_if_needed(timeout=5000)
         box = await loc.bounding_box()
         if not box:

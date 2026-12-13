@@ -52,5 +52,13 @@ async def fetch_to_sandbox(ctx, url: str, name: str = "", max_hops: int = 5) -> 
 def sandbox_file(base: Path, name: str) -> Path:
     p = (base / files.safe_filename(name)).resolve()
     if not files.inside(base, p) or not p.is_file():
-        raise ToolError(f"file must exist directly inside {base}")
+        try:
+            names = sorted(x.name for x in base.iterdir()
+                           if x.is_file() and not x.name.startswith("."))[:8]
+        except OSError:
+            names = []
+        hint = ("; available: " + ", ".join(names)) if names else ("; the folder is empty")
+        raise ToolError(f"file {name!r} must exist directly inside {base}{hint}. "
+                        "The agent cannot read arbitrary paths; ask the human to add the file "
+                        "or use the matching list_* tool to see allowed names.")
     return p

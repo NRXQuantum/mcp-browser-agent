@@ -29,7 +29,7 @@ SNAPSHOT_JS = """(max) => {
 # Re-attach an old ref to the element it described, but only on a confident unique match.
 # This fixes "ref went stale after a small DOM re-render" without ever clicking a guess: when
 # two elements score equally we return `ambiguous` and the caller asks for a fresh snapshot.
-REF_RESOLVE_JS = """([ref, sig]) => {
+REF_RESOLVE_JS = """([ref, sig, attach]) => {
  const sel='a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=textbox],[role=combobox],[onclick],[contenteditable=""],[contenteditable=true]';
  const norm=s=>String(s||'').trim().replace(/\\s+/g,' ').slice(0,80);
  const scored=[];
@@ -52,7 +52,8 @@ REF_RESOLVE_JS = """([ref, sig]) => {
  if (scored.length>1 && scored[0][0]===scored[1][0])
    return {ambiguous: scored.slice(0,3).map(([,el,nm])=>nm||el.tagName.toLowerCase())};
  const el=scored[0][1];
- document.querySelectorAll(`[data-mba-ref="${ref}"]`).forEach(e=>e.removeAttribute('data-mba-ref'));
- el.setAttribute('data-mba-ref', String(ref));
- return {ok:true, tag:el.tagName.toLowerCase(), name:scored[0][2]};
+ const target=String(attach===undefined ? ref : attach);
+ if (target===String(ref)) document.querySelectorAll(`[data-mba-ref="${ref}"]`).forEach(e=>e.removeAttribute('data-mba-ref'));
+ el.setAttribute('data-mba-ref', target);
+ return {ok:true, ref:target, tag:el.tagName.toLowerCase(), name:scored[0][2]};
 }"""

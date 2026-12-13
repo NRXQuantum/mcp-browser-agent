@@ -1,9 +1,12 @@
 """Core tools: always enabled. Minimal, low-blast-radius set needed to browse at all."""
+import asyncio
+import json
 import re
 import time
 from typing import Literal
 
 from mcp.server.fastmcp.utilities.types import Image
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ..audit import redact_url
 from ..plugins import tool
@@ -25,6 +28,112 @@ DOM_IDLE_JS = """async ([quiet, timeout]) => {
  await new Promise(r => { resolve = r; });
  return finished && !document.hidden;
 }"""
+
+# Text that is visible on screen OR exposed as an accessible name/placeholder/title/alt/value.
+# Many real sites (Facebook's composer, icon buttons) put the label in an attribute instead of
+# innerText, which is why a plain get_by_text("...") wait timed out.
+TEXT_SEEN_JS = """(needle) => {
+ const n = String(needle || '').toLowerCase();
+ if (!n) return true;
+ const vis = el => { try {
+   const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+   return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none';
+ } catch (e) { return false; } };
+ const scan = root => {
+   let txt = '';
+   try { txt = (root.body ? root.body.innerText : (root.innerText || '')) || ''; } catch (e) {}
+   if (txt.toLowerCase().includes(n)) return true;
+   let els = [];
+   try { els = [...root.querySelectorAll('[aria-label],[placeholder],[title],[alt],input,textarea')]; } catch (e) {}
+   for (const el of els) {
+     if (!vis(el)) continue;
+     const vals = [el.getAttribute('aria-label'), el.getAttribute('placeholder'),
+                   el.getAttribute('title'), el.getAttribute('alt')];
+     const t = (el.type || '').toLowerCase();
+     if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && t !== 'password') vals.push(el.value);
+     for (const v of vals) if (v && String(v).toLowerCase().includes(n)) return true;
+   }
+   return false;
+ };
+ return scan(document);
+}"""
+
+
+async def _text_seen(page, needle: str) -> bool:
+    """True if `needle` is visible in the page or any child frame (attribute labels included)."""
+    deadline = time.monotonic() + 2.0
+    for frame in page.frames:
+        left = deadline - time.monotonic()
+        if left <= 0.05:
+            break
+        try:
+            if await asyncio.wait_for(frame.evaluate(TEXT_SEEN_JS, needle), left):
+                return True
+        except Exception:
+            continue          # a frame can be mid-navigation or cross-origin; just retry later
+    return False
+
+
+async def _first_visible(loc, limit: int = 20):
+    """Return (first visible locator, total matches), never trusting a hidden first duplicate."""
+    try:
+        n = await loc.count()
+    except Exception:
+        return loc, 1
+    for i in range(min(n, limit)):
+        item = loc.nth(i)
+        try:
+            if await item.is_visible():
+                return item, n
+        except Exception:
+            continue
+    return None, n
+
+
+async def _selector_visible(page, selector: str):
+    """The first visible match for a selector, or a corrective error the agent can act on."""
+    chosen, total = await _first_visible(page.locator(selector))
+    if chosen is None:
+        if total == 0:
+            raise ToolError(f"selector {selector!r} matched nothing on {page.url}; "
+                            "take a fresh snapshot or check the selector")
+        raise ToolError(f"selector {selector!r} matched {total} element(s) but none is visible "
+                        f"on {page.url}; take a fresh snapshot or pick a visible match")
+    return chosen
+
+
+async def _wait_visible(page, selector: str, timeout_ms: int):
+    """Wait for any visible match of `selector` (not just the first, hidden duplicate)."""
+    deadline = time.monotonic() + max(1, timeout_ms) / 1000
+    last_error = ""
+    while True:
+        try:
+            item, _ = await _first_visible(page.locator(selector))
+            if item is not None:
+                return item
+        except Exception as e:
+            last_error = str(e)[:120]
+            if any(x in last_error for x in ("Unexpected token", "Unknown engine", "not a valid selector")):
+                raise ToolError(f"invalid selector {selector!r}: {last_error}") from None
+        if time.monotonic() >= deadline:
+            extra = f" ({last_error})" if last_error else ""
+            raise ToolError(f"{selector!r} did not become visible within "
+                            f"{max(1, timeout_ms) / 1000:g}s{extra}; now at {page.url}")
+        await page.wait_for_timeout(100)
+
+
+async def _fresh_snapshot(page, max_elements: int = 300) -> dict:
+    """SNAPSHOT_JS with one retry when a navigation destroys the execution context."""
+    try:
+        return await page.evaluate(SNAPSHOT_JS, max_elements)
+    except Exception as e:
+        if "Execution context was destroyed" not in str(e) and "navigation" not in str(e).lower():
+            raise
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+        return await page.evaluate(SNAPSHOT_JS, max_elements)
 
 
 def _search_query(url: str) -> tuple[str, str] | None:
@@ -66,7 +175,18 @@ async def navigate(ctx, url: str) -> str:
         url = "https://" + url
     await ctx.check_url(url)
     page = await ctx.page()
-    resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded")
+    before = page.url
+    try:
+        resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded")
+    except PlaywrightTimeout:
+        now = page.url
+        if now.startswith(("http://", "https://")) and now != before and now != "about:blank":
+            await ctx.browser.verify_page(page)
+            return (f"Opened {now}, but it did not finish loading within "
+                    f"{ctx.settings.page_timeout_ms / 1000:.0f}s (still loading). "
+                    f"Use wait_until or snapshot before acting.")
+        raise ToolError(f"navigate timed out after {ctx.settings.page_timeout_ms / 1000:.0f}s "
+                        f"and the page is still {now}; the site may be unreachable or blocking") from None
     await ctx.browser.verify_page(page)
     from ..verification import detect
     found = await detect(page)
@@ -86,18 +206,23 @@ async def navigate(ctx, url: str) -> str:
 async def reload(ctx, hard: bool = False) -> str:
     """Reload (refresh) the page. hard=True bypasses the HTTP cache."""
     page = await ctx.page()
-    if hard:
-        cdp = await ctx.browser.context.new_cdp_session(page)
-        try:
-            await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+    try:
+        if hard:
+            cdp = await ctx.browser.context.new_cdp_session(page)
+            try:
+                await cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+                async with ctx.browser.natural_navigation():
+                    await page.reload(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+                await cdp.send("Network.setCacheDisabled", {"cacheDisabled": False})
+            finally:
+                await cdp.detach()
+        else:
             async with ctx.browser.natural_navigation():
                 await page.reload(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
-            await cdp.send("Network.setCacheDisabled", {"cacheDisabled": False})
-        finally:
-            await cdp.detach()
-    else:
-        async with ctx.browser.natural_navigation():
-            await page.reload(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+    except PlaywrightTimeout:
+        if page.url.startswith(("http://", "https://")) and page.url != "about:blank":
+            return f"Reloaded {page.url}, but it did not finish loading in time (still loading)."
+        raise ToolError(f"reload timed out and the page is still {page.url}") from None
     return f"Reloaded {page.url}"
 
 
@@ -105,8 +230,15 @@ async def reload(ctx, hard: bool = False) -> str:
 async def go_back(ctx) -> str:
     """Navigate back in history."""
     page = await ctx.page()
-    async with ctx.browser.natural_navigation():
-        r = await page.go_back(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+    before = page.url
+    try:
+        async with ctx.browser.natural_navigation():
+            r = await page.go_back(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+    except PlaywrightTimeout:
+        if page.url != before and page.url.startswith(("http://", "https://")):
+            await ctx.browser.verify_page(page)
+            return f"Now at {page.url} (the previous page is still loading)."
+        raise ToolError("go_back timed out before the previous page loaded; try wait_until or reload") from None
     return f"Now at {page.url}" if r else "No previous page."
 
 
@@ -114,8 +246,15 @@ async def go_back(ctx) -> str:
 async def go_forward(ctx) -> str:
     """Navigate forward in history."""
     page = await ctx.page()
-    async with ctx.browser.natural_navigation():
-        r = await page.go_forward(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+    before = page.url
+    try:
+        async with ctx.browser.natural_navigation():
+            r = await page.go_forward(wait_until="domcontentloaded", timeout=ctx.settings.page_timeout_ms)
+    except PlaywrightTimeout:
+        if page.url != before and page.url.startswith(("http://", "https://")):
+            await ctx.browser.verify_page(page)
+            return f"Now at {page.url} (the next page is still loading)."
+        raise ToolError("go_forward timed out before the next page loaded; try wait_until or reload") from None
     return f"Now at {page.url}" if r else "No next page."
 
 
@@ -132,7 +271,7 @@ async def stop_loading(ctx) -> str:
 async def snapshot(ctx, max_elements: int = 80) -> str:
     """Page title, visible text and numbered interactive elements. Use `ref` numbers with click/type_text."""
     page = await ctx.page()
-    d = await page.evaluate(SNAPSHOT_JS, max(1, min(max_elements, 300)))
+    d = await _fresh_snapshot(page, max(1, min(max_elements, 300)))
     ctx.browser.remember_refs(page, d["els"])
     lines = [f"title: {d['title']}", f"scroll: y={d['scroll']['y']} of {d['scroll']['h']} (viewport {d['scroll']['vh']})",
              "--- elements (ref | tag/type | name | extra) ---"]
@@ -153,15 +292,27 @@ async def screenshot(ctx, full_page: bool = False, ref: str = "", scale: float =
     `scale` (0.1-1.0) shrinks the image to save tokens; `x,y,width,height` crop a region of the
     page (omit them for the whole viewport). `ref` wins over a region."""
     page = await ctx.page()
-    if ref:
-        loc = await ctx.browser.locator(page, ref=ref)
-        data = await loc.screenshot()
-    else:
+
+    async def grab():
+        if ref:
+            loc = await ctx.browser.locator(page, ref=ref)
+            return await loc.screenshot()
         clip = None
         if width > 0 and height > 0:
             clip = {"x": max(0.0, x), "y": max(0.0, y),
                     "width": max(1, int(width)), "height": max(1, int(height))}
-        data = await page.screenshot(full_page=False if clip else full_page, clip=clip)
+        return await page.screenshot(full_page=False if clip else full_page, clip=clip)
+    try:
+        data = await grab()
+    except PlaywrightTimeout:
+        # Heavy anti-bot pages occasionally miss the 30s compositor deadline; one short retry
+        # after a settle is usually enough, and otherwise we return a clear next step.
+        await page.wait_for_timeout(400)
+        try:
+            data = await grab()
+        except PlaywrightTimeout:
+            raise ToolError("screenshot timed out; the page is still painting. Try stop_loading, "
+                            "wait_until, or a smaller region/scale.") from None
     scale = min(1.0, max(0.1, float(scale)))
     if scale < 0.999:
         try:
@@ -203,6 +354,10 @@ async def click(ctx, ref: str = "", selector: str = "", x: float = -1, y: float 
     count = 2 if double else 1
     if ref or selector:
         loc = await ctx.browser.locator(page, ref=ref or None, selector=selector or None)
+        if selector and not ref:
+            # Text/CSS selectors can match a hidden duplicate first (menus, pre-rendered dialogs).
+            # Pick the first *visible* match instead of letting Playwright time out on the hidden one.
+            loc = await _selector_visible(page, selector)
         await _guard_element(ctx, await ctx.browser.info(loc), "Click", page.url)
         await ctx.browser.click_locator(page, loc, button, count)
     elif x >= 0 and y >= 0:
@@ -228,6 +383,24 @@ async def _visible_locators(loc, limit: int = 12):
         except Exception:
             continue
     return out
+
+
+async def _nearby_labels(scope, limit: int = 12) -> list[str]:
+    """Visible button/link labels, used only to make a failed click_el easy to correct."""
+    try:
+        names = await scope.locator("button,a,[role=button],[role=link],[role=menuitem],[role=tab]").evaluate_all(
+            """els => els.filter(e => {
+                 const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+                 return r.width > 1 && r.height > 1 && cs.visibility !== 'hidden' && cs.display !== 'none';
+               }).map(e => (e.getAttribute('aria-label') || e.innerText || e.placeholder || e.title || '')
+                 .trim().replace(/\\s+/g, ' ').slice(0, 40)).filter(Boolean).slice(0, 40)""")
+    except Exception:
+        return []
+    seen = []
+    for name in names:
+        if name not in seen:
+            seen.append(name)
+    return seen[:limit]
 
 
 @tool(group="core", scope="browser.input", risk="medium", core=True,
@@ -256,6 +429,8 @@ async def click_el(ctx, label: str = "", role: str = "", selector: str = "", wit
         candidates.append(scope.locator(selector))
     elif role:
         candidates.append(scope.get_by_role(role, name=label or None, exact=exact))
+        if label and exact:
+            candidates.append(scope.get_by_role(role, name=label, exact=False))
     else:
         # Prefer exact accessible names, then a broader match, then visible text.
         for r in ("button", "link", "menuitem", "tab", "switch", "checkbox", "radio"):
@@ -264,6 +439,9 @@ async def click_el(ctx, label: str = "", role: str = "", selector: str = "", wit
             candidates.append(scope.get_by_role(r, name=label, exact=False))
         candidates.append(scope.get_by_text(label, exact=True))
         candidates.append(scope.get_by_text(label, exact=False))
+        # Icon buttons and composers often expose the label only as an attribute.
+        for attr in ("aria-label", "placeholder", "title"):
+            candidates.append(scope.locator(f'[{attr}={json.dumps(label)}]'))
 
     chosen, matches = None, 0
     for loc in candidates:
@@ -276,7 +454,13 @@ async def click_el(ctx, label: str = "", role: str = "", selector: str = "", wit
         chosen = found[nth]
         break
     if chosen is None:
-        raise ToolError(f"nothing visible matches {label or role or selector!r}; take a snapshot "
+        want = label or role or selector
+        hint = ""
+        if not selector:
+            labels = await _nearby_labels(scope)
+            if labels:
+                hint = "; " + ctx.wrap("visible labels: " + ", ".join(repr(x) for x in labels), page.url)
+        raise ToolError(f"nothing visible matches {want!r}{hint}; take a snapshot "
                         "or pass an exact CSS selector")
     info = await ctx.browser.info(chosen)
     await _guard_element(ctx, info, "Click", page.url)
@@ -294,6 +478,8 @@ async def type_text(ctx, text: str, ref: str = "", selector: str = "", clear: bo
     page = await ctx.page()
     if ref or selector:
         loc = await ctx.browser.locator(page, ref=ref or None, selector=selector or None)
+        if selector and not ref:
+            loc = await _selector_visible(page, selector)
         info = await ctx.browser.info(loc)
         await _guard_element(ctx, info, "Type into", page.url)
         await ctx.browser.click_locator(page, loc)
@@ -329,6 +515,8 @@ async def type_multiline(ctx, text: str, ref: str = "", selector: str = "",
     loc = None
     if ref or selector:
         loc = await ctx.browser.locator(page, ref=ref or None, selector=selector or None)
+        if selector and not ref:
+            loc = await _selector_visible(page, selector)
         info = await ctx.browser.info(loc)
         await _guard_element(ctx, info, "Type into", page.url)
         await ctx.browser.click_locator(page, loc)
@@ -408,15 +596,42 @@ async def wait_for(ctx, selector: str = "", text: str = "", seconds: float = 0,
     """Wait for a selector, visible text, a load state, or a fixed number of seconds (max 30)."""
     page = await ctx.page()
     ms = int(min(timeout, 30) * 1000)
+    notes = []
     if selector:
-        await page.locator(selector).first.wait_for(timeout=ms)
+        await _wait_visible(page, selector, ms)
     if text:
-        await page.get_by_text(text).first.wait_for(timeout=ms)
+        deadline = time.monotonic() + ms / 1000
+        while not await _text_seen(page, text):
+            if time.monotonic() >= deadline:
+                try:
+                    have = ctx.wrap((await page.inner_text("body"))[:200] + "…", page.url)
+                except Exception:
+                    have = "(no text yet)"
+                raise ToolError(f"wait_for: text {text!r} was not visible within {timeout}s; "
+                                f"now at {page.url}; page says {have!r}") from None
+            await page.wait_for_timeout(150)
     if state:
-        await page.wait_for_load_state(state, timeout=ms)
+        try:
+            await page.wait_for_load_state(state, timeout=ms)
+        except PlaywrightTimeout:
+            if state == "networkidle":
+                # Ad/analytics beacons can keep a page "busy" forever. If the document itself is
+                # ready, report that instead of a misleading timeout.
+                try:
+                    ready = await page.evaluate("document.readyState")
+                except Exception:
+                    ready = "?"
+                if ready in ("interactive", "complete"):
+                    notes.append(f"network did not go idle; document is {ready}")
+                else:
+                    raise ToolError(f"wait_for: page did not reach {state} within {timeout}s; "
+                                    f"now at {page.url}") from None
+            else:
+                raise ToolError(f"wait_for: page did not reach {state} within {timeout}s; "
+                                f"now at {page.url}") from None
     if seconds:
         await page.wait_for_timeout(int(min(seconds, 30) * 1000))
-    return "Done waiting."
+    return "Done waiting." + (f" ({'; '.join(notes)})" if notes else "")
 
 
 @tool(group="core", scope="browser.read", core=True, security="Waits only; never writes to the page.")
@@ -433,35 +648,38 @@ async def wait_until(ctx, text: str = "", url_contains: str = "", selector: str 
     deadline = t0 + min(max(float(timeout), 0.5), 60)
     if selector:
         left = max(1, int((deadline - time.monotonic()) * 1000))
-        try:
-            await page.locator(selector).first.wait_for(state="visible", timeout=left)
-        except Exception:
-            raise ToolError(f"wait_until: {selector!r} did not become visible within {timeout}s; "
-                            f"now at {page.url}") from None
+        await _wait_visible(page, selector, left)
     while True:
         text_ok = True
         if text:
-            try:
-                text_ok = bool(await page.evaluate(
-                    "t => (document.body ? document.body.innerText : '').toLowerCase().includes(t)",
-                    text.lower()))
-            except Exception:
-                text_ok = False
+            text_ok = await _text_seen(page, text)
         url_ok = (not url_contains) or url_contains in page.url
         if text_ok and url_ok:
             break
         if time.monotonic() >= deadline:
             try:
-                have = (await page.inner_text("body"))[:200] + "…"
+                have = ctx.wrap((await page.inner_text("body"))[:200] + "…", page.url)
             except Exception:
                 have = "(no text yet)"
-            raise ToolError(f"wait_until timed out after {timeout}s (text={text!r}, "
-                            f"url~={url_contains!r}); at {page.url}; page says {have!r}")
+            looked = "visible text or an aria-label/placeholder/title/value" if text else "the given conditions"
+            raise ToolError(f"wait_until timed out after {timeout}s looking for {looked} "
+                            f"(text={text!r}, url~={url_contains!r}); at {page.url}; "
+                            f"page says {have!r}")
         await page.wait_for_timeout(100)
     quiet = True
     if idle_ms:
         remaining = max(100, int((deadline - time.monotonic()) * 1000))
-        quiet = bool(await page.evaluate(DOM_IDLE_JS, [min(max(int(idle_ms), 100), 5000), remaining]))
+        try:
+            quiet = bool(await page.evaluate(DOM_IDLE_JS, [min(max(int(idle_ms), 100), 5000), remaining]))
+        except Exception:
+            # A navigation during the idle check destroys the context; retry once now that the
+            # new document has had a moment to settle.
+            await page.wait_for_timeout(250)
+            remaining = max(100, int((deadline - time.monotonic()) * 1000))
+            try:
+                quiet = bool(await page.evaluate(DOM_IDLE_JS, [min(max(int(idle_ms), 100), 5000), remaining]))
+            except Exception:
+                quiet = False
     took = time.monotonic() - t0
     note = "" if quiet else " DOM was still changing at the deadline."
     return f"Matched in {took:.1f}s.{note} Now at {page.url}"

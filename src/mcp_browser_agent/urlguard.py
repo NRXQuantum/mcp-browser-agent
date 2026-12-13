@@ -70,13 +70,21 @@ class UrlGuard:
         if hit and time.time() - hit[0] < 30:
             return hit[1]
         loop = asyncio.get_running_loop()
-        try:
-            infos = await asyncio.wait_for(loop.getaddrinfo(host, None, type=socket.SOCK_STREAM), 8)
-        except (socket.gaierror, asyncio.TimeoutError) as e:
-            raise Blocked(f"cannot resolve host {host!r}: {e}")
-        addrs = sorted({i[4][0].split("%")[0] for i in infos})
-        self._dns[host] = (time.time(), addrs)
-        return addrs
+        # Mobile networks drop the first lookup surprisingly often. A single short retry
+        # keeps a transient resolver hiccup from turning into a blocked action; a genuinely
+        # unknown host still fails closed after the second attempt.
+        last: Exception | None = None
+        for attempt in range(2):
+            try:
+                infos = await asyncio.wait_for(loop.getaddrinfo(host, None, type=socket.SOCK_STREAM), 8)
+                addrs = sorted({i[4][0].split("%")[0] for i in infos})
+                self._dns[host] = (time.time(), addrs)
+                return addrs
+            except (socket.gaierror, asyncio.TimeoutError) as e:
+                last = e
+                if attempt == 0:
+                    await asyncio.sleep(0.25)
+        raise Blocked(f"cannot resolve host {host!r}: {last}")
 
     async def check(self, url: str, *, top_level: bool = True) -> str:
         """Validate `url`; return its normalised host. Raises Blocked."""
@@ -108,6 +116,8 @@ class UrlGuard:
             except ValueError:
                 literal = None
         if literal is not None:
+            if str(literal) in ("0.0.0.0", "::"):
+                raise Blocked(f"address {literal} is a DNS sinkhole/blocked answer for {host!r} (not a real server)")
             _check_ip(literal, self.allow_localhost)
             addrs = [str(literal)]
         else:
@@ -116,6 +126,8 @@ class UrlGuard:
                     raise Blocked("localhost access is disabled (enable allow_localhost for dev servers)")
             addrs = await self._resolve(host)
             for a in addrs:
+                if a in ("0.0.0.0", "::"):
+                    raise Blocked(f"address {a} is a DNS sinkhole/blocked answer for {host!r} (not a real server)")
                 _check_ip(ipaddress.ip_address(a), self.allow_localhost)
         if self.allow_localhost and eff_port in self.self_ports and any(
                 ipaddress.ip_address(a).is_loopback for a in addrs):

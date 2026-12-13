@@ -80,6 +80,21 @@ async def test_start_stop_defaults_and_region_capture(env, home):
     assert cmeta["requested"]["scale_width"] == 160
 
 
+async def test_record_video_handles_odd_region_dimensions(env, home):
+    """x264 rejects odd frame sizes (Termux/phone viewports and cropped regions are often odd)."""
+    from mcp_browser_agent.tools.media import _ffmpeg
+    if not _ffmpeg():
+        pytest.skip("ffmpeg not installed")
+    rt, bm = env
+    page = await bm.active_page()
+    await page.set_content(PAGE)
+    out = await call(rt, "record_video", seconds=0.7, fps=4, quality=55, name="odd",
+                     x=0, y=0, width=101, height=51, format="mp4")
+    meta = json.loads(out[-1])
+    assert meta["format"] == "mp4" and meta["width"] == 101 and meta["height"] == 51
+    assert os.path.getsize(meta["path"]) > 0
+
+
 async def test_recording_validation_and_stop_without_recording(env):
     rt, _ = env
     for kw, msg in [({"seconds": 999}, "seconds"), ({"fps": 99}, "fps"),

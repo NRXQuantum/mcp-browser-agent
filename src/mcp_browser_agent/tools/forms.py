@@ -97,7 +97,8 @@ async def _find_file_input(ctx, page, ref: str, selector: str):
         try:
             await loc.wait_for(state="attached", timeout=5000)
         except Exception:
-            raise ToolError("selector not found; check it and retry") from None
+            raise ToolError(f"selector {selector!r} not found within 5s on {page.url}; "
+                            "take a snapshot or call visible_dialog for the current DOM") from None
         handle = await loc.element_handle()
         if handle is None:
             return None
@@ -124,7 +125,8 @@ async def _drop_file(ctx, page, path, ref: str, selector: str) -> str:
         try:
             await loc.wait_for(state="attached", timeout=5000)
         except Exception:
-            raise ToolError("selector not found; check it and retry") from None
+            raise ToolError(f"selector {selector!r} not found within 5s on {page.url}; "
+                            "take a snapshot or call visible_dialog for the current DOM") from None
         where = selector
     else:
         raise ToolError("drop=True needs ref (from snapshot) or selector to know where to drop the file")
