@@ -1,3 +1,24 @@
+# v0.4.0
+
+Login/cookie persistence is now the default on **every** platform.
+
+- A normal `serve` run uses the profile `<home>/profiles/default`; cookies, consent and logins
+  survive restarts. Before this, the default was a throw-away Playwright profile that was deleted
+  when the agent stopped.
+- `--ephemeral` (env `MBA_EPHEMERAL=1`, config `ephemeral: true`) opts out for one run: no saved
+  cookies are loaded and this run's cookies are discarded on exit. It wins over a configured
+  `profile`.
+- `--reset-profile` deletes the resolved profile (cookies/logins) before starting; use it when a
+  saved session is stale or you want a clean login.
+- `--profile NAME` still starts a separate persistent profile; names are sanitised, so they cannot
+  escape `<home>/profiles`.
+- `get_status` reports the active `profile` and whether the run is `ephemeral`.
+- The startup banner prints the profile path, and every launch writes a `profile` audit event.
+- The Termux launcher's `--fresh-profile` now also passes `--ephemeral`; `--ephemeral` and
+  `--reset-profile` are accepted there too.
+- Security posture change: that directory is a credential store the agent can read. Use
+  `--ephemeral` for sensitive sessions, `--reset-profile` to clear it, and keep the device locked.
+
 # v0.3.2
 
 Token-efficient snapshots (ideas from adityasasidhar/browsercontrol, MIT; no code copied).

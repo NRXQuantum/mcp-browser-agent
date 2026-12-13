@@ -16,7 +16,8 @@ mode: safe               # safe | trusted   ("trusted" = FULL CONTROL; explicit 
 trusted_scope: ["*"]     # domains the agent may visit in FULL CONTROL, e.g. ["*.example.com"]
 headless: true
 human_mouse: true        # curved, variable-speed agent pointer paths (Bézier + Fitts's law)
-# profile: work          # named persistent sandbox profile (default: ephemeral, deleted on exit)
+# profile: work          # named persistent profile; the default one is "default" and keeps cookies/logins
+# ephemeral: false       # true = throw-away profile: load no saved cookies, discard this run's on exit
 # locale: bn-BD          # browser locale (default: OS); Termux launcher uses the Android locale
 # timezone: Asia/Dhaka   # IANA timezone (default: OS); Termux launcher uses the Android timezone
 default_search_engine: duckduckgo

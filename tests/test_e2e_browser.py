@@ -329,3 +329,30 @@ async def test_search_core_uses_guard(trusted_env):
         await call(rt, "search", query="hello")
     with pytest.raises(ToolError, match="unknown engine"):
         await call(rt, "search", query="x", engine="nope")
+
+
+async def test_profile_cookies_survive_restart_and_ephemeral_ignores_them(home):
+    import time
+    cookie = [{"name": "kept", "value": "1", "domain": "example.com", "path": "/",
+               "expires": int(time.time()) + 3600, "sameSite": "Lax"}]
+    rt, bm = await make_runtime(home, ephemeral=False)
+    try:
+        await bm.context.add_cookies(cookie)
+    finally:
+        await bm.stop()
+
+    # A second run on the same home keeps the login (persistent by default).
+    rt2, bm2 = await make_runtime(home, ephemeral=False)
+    try:
+        assert rt2.settings.profile_name == "default"
+        assert "kept" in {c["name"] for c in await bm2.context.cookies()}
+    finally:
+        await bm2.stop()
+
+    # --ephemeral opts out: no saved cookie is loaded, and this run's jar is thrown away.
+    rt3, bm3 = await make_runtime(home, ephemeral=True)
+    try:
+        assert rt3.settings.profile_name is None
+        assert "kept" not in {c["name"] for c in await bm3.context.cookies()}
+    finally:
+        await bm3.stop()

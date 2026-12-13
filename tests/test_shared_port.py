@@ -24,7 +24,7 @@ TOKEN = "proto-token-123456"
 def _args(home, port, *extra):
     return ["-m", "mcp_browser_agent", "serve", "--home", home, "--port", str(port), "--mcp-port", str(port),
             "--transport", "streamable-http", "--allow-localhost", "--trusted", "--trusted-scope", "127.0.0.1",
-            *extra]
+            "--ephemeral", *extra]
 
 
 def _env():

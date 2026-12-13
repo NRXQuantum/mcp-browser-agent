@@ -50,7 +50,7 @@ The compatibility patches were measured with a real headless Chromium 158 on thi
 Google's interstitial is a human-verification challenge, not a fingerprint bug: the project **does not solve or bypass
 it**. `search_fallback` (default on) retries the same query on DuckDuckGo when a search URL lands on a challenge, and the
 live view hands a non-search challenge to the human. A persistent profile (the Termux launcher's default) keeps
-cookies/consent across runs; `--fresh-profile` returns to an ephemeral profile.
+cookies/consent across runs; `--ephemeral` (or the launcher's `--fresh-profile`) returns to a throw-away profile.
 
 ## Credits and references
 

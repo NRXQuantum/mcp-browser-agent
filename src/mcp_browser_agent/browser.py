@@ -413,7 +413,6 @@ class BrowserManager:
         self._shown: dict[Page, tuple[int, str, set[int]]] = {}  # per-tab: generation, url, refs last shown
         self._recover_seq = 0                             # high, collision-free refs for cross-navigation recovery
         self.pinned: set[Page] = set()
-        self._tmp_profile: str | None = None
         self.user_keys = 0
         self.user_clicks = 0
         self.recording = None                   # active screen recording (tools/media.py), or None
@@ -500,12 +499,14 @@ class BrowserManager:
             else:
                 self._apply_ua(ctx_opts, self.browser.version)
                 self.context = await self.browser.new_context(**ctx_opts)  # isolated, never the default one
-        elif s.profile:
-            pdir = Path(s.home) / "profiles" / files.safe_filename(s.profile)
+        elif s.profile_dir:
+            pdir = s.profile_dir
             pdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.rt.audit.write("profile", mode="persistent", name=s.profile_name, path=str(pdir))
             self._apply_ua(ctx_opts, _exe_version(launch.get("executable_path") or self.pw.chromium.executable_path))
             self.context = await self._launch(lambda kw: self.pw.chromium.launch_persistent_context(str(pdir), **kw), launch, ctx_opts)
         else:
+            self.rt.audit.write("profile", mode="ephemeral")
             self.browser = await self._launch(lambda kw: self.pw.chromium.launch(**kw), launch, {})
             self._apply_ua(ctx_opts, self.browser.version)
             self.context = await self.browser.new_context(**ctx_opts)
@@ -557,16 +558,12 @@ class BrowserManager:
                 await self.recording.cancel()
             except Exception:
                 pass
-        try:
-            if self.context and self._owns_context:
-                await self.context.close()
-            if self.browser:
-                await self.browser.close()
-            if self.pw:
-                await self.pw.stop()
-        finally:
-            if self._tmp_profile:
-                shutil.rmtree(self._tmp_profile, ignore_errors=True)
+        if self.context and self._owns_context:
+            await self.context.close()
+        if self.browser:
+            await self.browser.close()
+        if self.pw:
+            await self.pw.stop()
 
     # -- request guard (defense in depth: every request incl. redirects & subresources) -------
     async def _route(self, route) -> None:

@@ -229,7 +229,7 @@ async def test_token_free_mcp_over_http(home, site):
     """external-access add-on: no Authorization header needed, but Host/Origin protections stay on."""
     p, mp = free_port(), free_port()
     cmd = [sys.executable, "-m", "mcp_browser_agent", "serve", "--home", home, "--port", str(p), "--mcp-port", str(mp),
-           "--allow-localhost", "--transport", "streamable-http", "--addon", "external-access"]
+           "--allow-localhost", "--transport", "streamable-http", "--addon", "external-access", "--ephemeral"]
     proc = subprocess.Popen(cmd, env={**os.environ, "MBA_TOKEN": "proto-token-123456"}, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL)
     try:
         url = f"http://127.0.0.1:{mp}/mcp"

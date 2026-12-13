@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +106,59 @@ def test_cli_loopback_default_and_opt_out(tmp_path):
     reused = settings_from(build_parser().parse_args(
         base + ["--cdp-url", "http://127.0.0.1:9222", "--use-existing-context"]))
     assert reused.use_existing_context and reused.cdp_url.endswith(":9222")
+
+
+def test_persistent_profile_default_and_ephemeral_opt_out(tmp_path, monkeypatch):
+    from mcp_browser_agent.cli import build_parser, settings_from
+    for var in ("MBA_PROFILE", "MBA_EPHEMERAL", "MBA_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    # Persistent is the default everywhere; --ephemeral is the per-run opt-out.
+    s = Settings(home=str(tmp_path))
+    assert s.profile_name == "default" and not s.ephemeral
+    assert s.profile_dir == Path(tmp_path) / "profiles" / "default"
+    assert Settings(home=str(tmp_path), ephemeral=True).profile_dir is None
+    assert Settings(home=str(tmp_path), profile="work").profile_name == "work"
+
+    base = ["serve", "--home", str(tmp_path / "h")]
+    assert settings_from(build_parser().parse_args(base)).profile_name == "default"
+    eph = settings_from(build_parser().parse_args(base + ["--ephemeral"]))
+    assert eph.ephemeral and eph.profile_name is None and eph.profile_dir is None
+    assert settings_from(build_parser().parse_args(base + ["--profile", "work"])).profile_name == "work"
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("profile: work\n", encoding="utf-8")
+    configured = settings_from(build_parser().parse_args(
+        ["serve", "--config", str(cfg), "--home", str(tmp_path / "h")]))
+    assert configured.profile_name == "work"
+    # --ephemeral still wins over a profile from the config file.
+    overridden = settings_from(build_parser().parse_args(
+        ["serve", "--config", str(cfg), "--home", str(tmp_path / "h"), "--ephemeral"]))
+    assert overridden.profile_name is None
+
+
+def test_reset_profile_deletes_saved_cookies(tmp_path):
+    from mcp_browser_agent.cli import reset_profile
+    s = Settings(home=str(tmp_path))
+    pdir = Path(s.profile_dir)
+    pdir.mkdir(parents=True)
+    (pdir / "Cookies").write_text("x", encoding="utf-8")
+    reset_profile(s)
+    assert not pdir.exists()
+    reset_profile(s)                 # already empty: no error
+
+
+def test_reset_profile_refuses_while_a_browser_uses_it(tmp_path):
+    from mcp_browser_agent.cli import reset_profile
+    s = Settings(home=str(tmp_path))
+    pdir = Path(s.profile_dir)
+    pdir.mkdir(parents=True)
+    try:
+        (pdir / "SingletonLock").symlink_to(f"host-{os.getpid()}")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable on this platform")
+    with pytest.raises(SystemExit):
+        reset_profile(s)
+    assert pdir.exists()
 
 
 def test_domain_matching():

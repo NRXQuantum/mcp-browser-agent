@@ -42,7 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--trusted", action="store_true", help="start in FULL CONTROL mode (explicit opt-in)")
     s.add_argument("--trusted-scope", help="comma list of domain patterns allowed in FULL CONTROL (default: * = any public site)")
     s.add_argument("--headed", action="store_true", help="show the browser window (needs a display)")
-    s.add_argument("--profile", help="named persistent sandbox profile (default: ephemeral)")
+    s.add_argument("--profile", help="named persistent sandbox profile (default: 'default'; cookies/logins survive restarts)")
+    s.add_argument("--ephemeral", action="store_true", default=None,
+                   help="throw-away profile: do not load saved cookies/logins and discard this run's cookies on exit")
+    s.add_argument("--reset-profile", action="store_true", default=None,
+                   help="delete the profile (its cookies/logins) before starting, then create a clean one")
     s.add_argument("--cdp-url", help="attach to a Chromium already running with --remote-debugging-port "
                                      "(default: a fresh isolated context)")
     s.add_argument("--browser-path", help="path to a Chromium executable (e.g. Termux)")
@@ -106,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def settings_from(args):
-    cli = {k: getattr(args, k, None) for k in ("host", "port", "transport", "mcp_port", "profile", "cdp_url", "browser_path",
+    cli = {k: getattr(args, k, None) for k in ("host", "port", "transport", "mcp_port", "profile", "ephemeral", "cdp_url", "browser_path",
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
@@ -130,6 +134,36 @@ def settings_from(args):
         cli["transport"] = "streamable-http"
         cli["addons"] = list(dict.fromkeys((cli.get("addons") or []) + ["cloudflare-tunnel"]))
     return load_settings(args.config, cli)
+
+
+def _profile_in_use(pdir) -> bool:
+    """Best effort: Chromium drops a SingletonLock symlink ('hostname-pid') in the profile it is using."""
+    try:
+        target = os.readlink(pdir / "SingletonLock")
+        os.kill(int(str(target).rsplit("-", 1)[-1]), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def reset_profile(settings) -> None:
+    """--reset-profile: delete the resolved profile so the next launch starts with a clean cookie jar.
+
+    This is a deliberate, human-typed command (it throws away saved logins), so it does not ask again.
+    """
+    if settings.ephemeral:
+        log("  [!] --reset-profile ignored: --ephemeral already starts from a throw-away profile.")
+        return
+    pdir = settings.profile_dir
+    if pdir is None or not pdir.exists():
+        log(f"  profile {settings.profile_name!r} is already empty; nothing to reset.")
+        return
+    if _profile_in_use(pdir):
+        log(f"  [!] profile {settings.profile_name!r} is in use by a running browser ({pdir}); stop it first.")
+        raise SystemExit(2)
+    import shutil
+    shutil.rmtree(pdir, ignore_errors=True)
+    log(f"  profile {settings.profile_name!r} reset: removed {pdir}")
 
 
 def choose_browser(settings) -> None:
@@ -201,6 +235,8 @@ async def serve(args) -> None:
     from .web.server import Auth, create_app
 
     settings = settings_from(args)
+    if getattr(args, "reset_profile", False):
+        reset_profile(settings)
     choose_browser(settings)
     rt = Runtime(settings)
     from .mcp_http import mixed_shared_access_error, shared_endpoint, shared_port
@@ -246,6 +282,13 @@ async def serve(args) -> None:
         log(f"  MCP shares this ONE port (single listener): {scheme}://127.0.0.1:{settings.port}/mcp")
     if password:
         log("  Password login enabled (from env MBA_PASSWORD).")
+    if settings.cdp_url:
+        log("  Profile: the attached Chromium's own profile" if settings.use_existing_context
+            else "  Profile: isolated context on the attached Chromium (no saved logins)")
+    elif settings.profile_dir:
+        log(f"  Profile: {settings.profile_name} (persistent; cookies/logins kept in {settings.profile_dir})")
+    else:
+        log("  Profile: ephemeral (cookies/logins discarded on exit)")
     log(f"  Mode: {rt.mode.upper()}   Audit log: {settings.audit_log}")
     if rt.mode == "trusted":
         log(BANNER_TRUSTED.format(scope=rt.trusted_scope))

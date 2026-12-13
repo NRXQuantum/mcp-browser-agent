@@ -1,10 +1,12 @@
 import asyncio
 import http.server
 import os
+import shutil
 import socket
 import sys
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -109,8 +111,16 @@ def site():
 
 @pytest.fixture
 def home():
-    with tempfile.TemporaryDirectory() as d:
-        yield d
+    # The persistent profile now lives inside this directory, and a Chromium helper process can
+    # still be flushing a file when the test ends; retry briefly instead of failing teardown.
+    d = tempfile.mkdtemp()
+    yield d
+    for _ in range(5):
+        shutil.rmtree(d, ignore_errors=True)
+        if not os.path.exists(d):
+            break
+        time.sleep(0.2)
+    shutil.rmtree(d, ignore_errors=True)
 
 
 async def make_runtime(home, **kw):
@@ -118,6 +128,10 @@ async def make_runtime(home, **kw):
     kw.setdefault("port", free_port())
     kw.setdefault("mcp_port", free_port())
     kw.setdefault("approval_timeout", 5)
+    # Production keeps profiles on disk by default; tests use a throw-away one to stay isolated and
+    # fast. test_e2e_browser::test_profile_cookies_survive_restart_and_ephemeral_ignores_them
+    # exercises the persistent default explicitly.
+    kw.setdefault("ephemeral", True)
     s = Settings(home=home, **kw)
     rt = Runtime(s)
     bm = BrowserManager(rt)

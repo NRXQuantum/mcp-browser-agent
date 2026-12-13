@@ -45,7 +45,8 @@ class Settings:
     approval_timeout: int = 120
     # --- browser -----------------------------------------------------------------------
     headless: bool = True
-    profile: str | None = None           # named persistent sandbox profile
+    profile: str | None = None           # named persistent sandbox profile; None means the "default" one
+    ephemeral: bool = False              # throw-away profile: do not load or keep any cookies/logins
     cdp_url: str | None = None           # connect to a remote Chromium (new isolated context by default)
     use_existing_context: bool = False   # CDP: adopt the browser's real profile/context (keeps cookies/clearance)
     browser_path: str | None = None      # custom Chromium executable (e.g. Termux)
@@ -102,6 +103,30 @@ class Settings:
             raise ValueError(f"unknown add-on(s) {bad}; known: {sorted(KNOWN)}")
 
     # derived paths
+    @property
+    def profiles_dir(self) -> Path:
+        return Path(self.home) / "profiles"
+
+    @property
+    def profile_name(self) -> str | None:
+        """The profile this run will use, or None for a throw-away (ephemeral) run.
+
+        Persistent is the default on every platform: cookies, consent and logins survive restarts.
+        `--ephemeral` (or `ephemeral: true`, or env MBA_EPHEMERAL) opts out for one run.
+        """
+        if self.ephemeral:
+            return None
+        return self.profile or "default"
+
+    @property
+    def profile_dir(self) -> Path | None:
+        """On-disk directory of the resolved profile, or None for an ephemeral run."""
+        name = self.profile_name
+        if name is None:
+            return None
+        from .files import safe_filename
+        return self.profiles_dir / safe_filename(name)
+
     @property
     def downloads_dir(self) -> Path:
         return Path(self.home) / "downloads"
@@ -180,7 +205,7 @@ def mixed_shared_access_error(settings: Settings, external_access: bool, live_re
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
           "use_existing_context", "human_verification", "tunnel", "tunnel_live", "allow_open_shared_mcp",
-          "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on"}
+          "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on", "ephemeral"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
          "max_download_mb", "nav_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
 

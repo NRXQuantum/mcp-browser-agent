@@ -33,6 +33,8 @@ Launcher options:
   --no-browser      do not start Chromium (requires --cdp-url)
   --cdp-url URL     use an already-running Chromium (skips launching one)
   --fresh-profile   start Chromium with a clean throw-away profile
+  --ephemeral       same as --fresh-profile (also disables the agent's persistent profile)
+  --reset-profile   delete the saved Chromium profile, then start a clean persistent one
   -h, --help        show this help
 
 Everything else is passed to `mcp-browser-agent serve`, e.g.:
@@ -69,6 +71,7 @@ ARGS=()
 OPEN_LIVE=auto
 START_BROWSER=1
 FRESH_PROFILE=0
+RESET_PROFILE=0
 UPDATE=0
 EXTERNAL_CDP=""
 while [ $# -gt 0 ]; do
@@ -77,7 +80,9 @@ while [ $# -gt 0 ]; do
     --no-open)     OPEN_LIVE=0; shift ;;
     --update)      UPDATE=1; shift ;;
     --no-browser)  START_BROWSER=0; shift ;;
-    --fresh-profile) FRESH_PROFILE=1; shift ;;
+    --fresh-profile) FRESH_PROFILE=1; ARGS+=(--ephemeral); shift ;;
+    --ephemeral)   FRESH_PROFILE=1; ARGS+=(--ephemeral); shift ;;
+    --reset-profile) RESET_PROFILE=1; shift ;;
     --cdp-url)     [ $# -ge 2 ] || die "--cdp-url needs a URL"
                    EXTERNAL_CDP="$2"; START_BROWSER=0; ARGS+=("--cdp-url" "$2"); shift 2 ;;
     --cdp-url=*)   EXTERNAL_CDP="${1#*=}"; START_BROWSER=0; ARGS+=("$1"); shift ;;
@@ -103,7 +108,8 @@ if [ "$UPDATE" = 1 ]; then
     *) die "update failed (exit $RC); not starting" ;;
   esac
   RESTART=()
-  [ "$FRESH_PROFILE" = 1 ] && RESTART+=(--fresh-profile)
+  [ "$FRESH_PROFILE" = 1 ] && RESTART+=(--ephemeral)
+  [ "$RESET_PROFILE" = 1 ] && RESTART+=(--reset-profile)
   case "$OPEN_LIVE" in 1) RESTART+=(--open) ;; 0) RESTART+=(--no-open) ;; esac
   exec bash "$SELF" "${RESTART[@]+"${RESTART[@]}"}" "${ARGS[@]+"${ARGS[@]}"}"
 fi
@@ -153,6 +159,8 @@ fi
 if [ "$START_BROWSER" = 0 ] && [ -z "$EXTERNAL_CDP" ] && ! has_arg --browser-path; then
   die "--no-browser requires --cdp-url URL (or pass --browser-path)"
 fi
+# With an external Chromium the launcher has no profile of its own to delete; let the agent reset its own.
+[ "$START_BROWSER" = 0 ] && [ "$RESET_PROFILE" = 1 ] && ARGS+=(--reset-profile)
 
 # ---------------------------------------------------------------- lifecycle
 AGENT_PID=""; CHROME_PID=""; URL_PID=""; PROFILE=""; CLEAN_PROFILE=0
@@ -192,6 +200,14 @@ if [ "$START_BROWSER" = 1 ]; then
     CLEAN_PROFILE=1
   else
     PROFILE="$MBA_HOME/chromium-profile"
+  fi
+  # --reset-profile: throw away the saved cookies/logins, then start persistent again.
+  if [ "$RESET_PROFILE" = 1 ] && [ -d "$PROFILE" ]; then
+    if command -v pgrep >/dev/null 2>&1 && pgrep -f -- "user-data-dir=$PROFILE" >/dev/null 2>&1; then
+      die "profile is in use by another Chromium: $PROFILE (stop it first)"
+    fi
+    log "Resetting profile: $PROFILE"
+    rm -rf "$PROFILE" || die "cannot remove profile: $PROFILE"
   fi
   # A persistent profile keeps cookies/consent/reCAPTCHA clearance across runs (a fresh
   # profile every launch is itself a bot signal). Only clear stale locks when no Chromium

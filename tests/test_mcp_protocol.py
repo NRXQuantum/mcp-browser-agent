@@ -15,7 +15,7 @@ from conftest import free_port
 
 def args(home, port, mcp_port, *extra):
     return ["-m", "mcp_browser_agent", "serve", "--home", home, "--port", str(port), "--mcp-port", str(mcp_port),
-            "--allow-localhost", *extra]
+            "--allow-localhost", "--ephemeral", *extra]
 
 
 def env(**kw):
