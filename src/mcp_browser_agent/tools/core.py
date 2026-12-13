@@ -302,8 +302,9 @@ async def snapshot(ctx, max_elements: int = 80,
         new = [e for e in els if str(e.get("ref", "")).isdigit() and int(e["ref"]) not in baseline]
         gone = sorted(baseline - current)
         sigs = ctx.browser.ref_signatures(page)
-        lines.append(f"{len(current)} interactive elements: +{len(new)} new, -{len(gone)} gone, "
-                     f"{len(current & baseline)} unchanged (same refs).")
+        lines = [f"title: {d['title']}",
+                 f"{len(current)} interactive elements: +{len(new)} new, -{len(gone)} gone, "
+                 f"{len(current & baseline)} unchanged (same refs)."]
         for e in new[:40]:
             lines.append(f"+ [{e['ref']}] {_short_label(e)} | {e['name']}")
         if len(new) > 40:

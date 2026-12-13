@@ -6,8 +6,9 @@ Token-efficient snapshots (ideas from adityasasidhar/browsercontrol, MIT; no cod
   previous output, byte for byte.
 - `compact` lists at most 40 elements as `[ref] tag/type | name` and keeps 800 characters of
   page text instead of 6,000, with an explicit truncation hint.
-- `diff` lists only refs added or removed since the last snapshot of the same document; new
-  elements are capped at 40 and removed ones at 10, with an "and N more" line.
+- `diff` keeps the page title and a one-line count, then lists only refs added or removed since
+  the last snapshot of the same document; new elements are capped at 40 and removed ones at 10,
+  with an "and N more" line.
 - The diff baseline is per tab and resets on a navigation, URL change or new tab, so the first
   snapshot of a page is always a listing, never a guessed diff.
 - On a real page the full snapshot was about 3,600 tokens, a compact one about 700, and a diff

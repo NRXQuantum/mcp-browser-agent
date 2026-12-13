@@ -282,7 +282,8 @@ async def test_websocket_auth_origin_frames_and_takeover(live, site):
     assert await page.inner_text("#out") == "clicked:Bob"
     assert "Bob" not in open(rt.settings.audit_log).read()           # user keystrokes are never logged
     rt.set_takeover(False)
-    assert "Hello" in await asyncio.wait_for(agent, 5)
+    out = await asyncio.wait_for(agent, 5)          # resumed agent gets a diff, so only the summary is guaranteed
+    assert "interactive elements:" in out and "url:" in out
     await ws.close()
 
 
