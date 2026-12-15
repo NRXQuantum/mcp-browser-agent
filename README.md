@@ -192,6 +192,31 @@ Environment equivalent: `MBA_TOR=1` and `MBA_TOR_PORT=9150`. `--tor-port 9150` o
   listeners are not. Tor hides your IP but not cookies/logins/profiles or browser fingerprint; use `--ephemeral`
   when you need a clean session. Sites may challenge Tor exits; the agent never bypasses CAPTCHA/human checks.
 
+### Temporary combined test preset (public MCP + no bearer + trusted + Tor)
+For a short integration test that exercises the tunnel, add-ons and Tor together, use this exact command:
+```bash
+# Termux launcher
+mcp-browser-agent-termux --ephemeral --tor --transport streamable-http --mcp-port 8766 --trusted --addon external-access --tunnel
+
+# Desktop / VPS (`serve` launches Chromium itself)
+mcp-browser-agent serve --ephemeral --tor --transport streamable-http --mcp-port 8766 --trusted --addon external-access --tunnel
+```
+Add `--tor-port 9150` if Tor is on that port, and remove `--ephemeral` only if the test needs saved logins.
+
+What this one command enables:
+- `--transport streamable-http --mcp-port 8766 --tunnel`: starts an HTTP MCP endpoint and prints a temporary public
+  `https://<random>.trycloudflare.com/mcp` URL (the live view stays local on `8765`; `--tunnel` publishes `/mcp` only).
+- `--addon external-access`: that `/mcp` URL needs **no bearer token** (the live view still requires its own sign-in).
+- `--trusted`: starts in **FULL CONTROL** (no per-action approval; URL/SSRF guards, audit and STOP still active).
+- `--tor`: routes Chromium through Tor (fail-closed).
+- `--ephemeral`: throw-away browser profile.
+
+**Warning: anyone with the printed URL can drive the browser while this runs.** Use only a temporary test fixture or
+dedicated test account, never your real logins; keep the two ports separate (`--port` and `--mcp-port` different) and
+do not add `--tunnel-live`; stop the process (`Ctrl+C`) right after testing. `cloudflared`/Tor must be available
+first. If you paste the command into another assistant, give it the exact command plus the repository README link so
+no flags are paraphrased or dropped.
+
 ### Configuration file, environment and flags
 The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.3.0 example:
 ```yaml
