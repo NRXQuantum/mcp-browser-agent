@@ -58,7 +58,8 @@ class Runtime:
         self.registry = Registry(self.state, settings.plugins_dir)
         self.registry.set_config_enabled(settings.enabled_tools)
         self.registry.set_default_on(settings.tools_default_on)
-        self.guard = UrlGuard(settings.allow_localhost, {settings.port, settings.mcp_port})
+        self.guard = UrlGuard(settings.allow_localhost, {settings.port, settings.mcp_port},
+                              resolve_dns=not settings.tor)
         self.mode = settings.mode
         self.trusted_scope = list(settings.trusted_scope)
         self.killed = False
@@ -104,7 +105,9 @@ class Runtime:
                 "addons": [n for n in ("external-access", "full-control", "cloudflare-tunnel") if self.addons.installed(n)],
                 "buttons": sorted(b.buttons) if b is not None and hasattr(b, "buttons") else [],
                 "profile": None if self.settings.cdp_url else self.settings.profile_name,
-                "ephemeral": bool(self.settings.ephemeral)}
+                "ephemeral": bool(self.settings.ephemeral),
+                "tor": bool(self.settings.tor),
+                "tor_proxy": self.settings.tor_socks if self.settings.tor else None}
 
     def publish_state(self) -> None:
         self.bus.publish({"t": "state", **self.snapshot()})

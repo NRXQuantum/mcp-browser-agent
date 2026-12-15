@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--browser-path", help="path to a Chromium executable (e.g. Termux)")
     s.add_argument("--allow-localhost", action="store_true", default=None,
                    help="allow the browser to open loopback dev servers (default: on)")
+    s.add_argument("--tor", action="store_true", default=None,
+                   help="route the browser through Tor SOCKS5 at 127.0.0.1 (fail-closed: refuses to start if absent)")
+    s.add_argument("--tor-port", type=int, default=None,
+                   help="Tor SOCKS5 port for --tor (default 9050; Tor Browser uses 9150)")
     s.add_argument("--no-localhost", dest="allow_localhost", action="store_const", const=False, default=None,
                    help="block all loopback dev servers again")
     s.add_argument("--allow-domain", action="append", dest="allowed_domains", help="pre-approve a domain (repeatable)")
@@ -114,9 +118,11 @@ def settings_from(args):
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
-                                               "use_existing_context",
+                                               "use_existing_context", "tor", "tor_port",
                                                "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "allow_remote_mcp",
                                                "persist_token")}
+    if getattr(args, "tor_port", None) is not None:
+        cli["tor"] = True
     if getattr(args, "trusted", False):
         cli["mode"] = "trusted"
     if getattr(args, "trusted_scope", None):
@@ -349,6 +355,9 @@ def main(argv=None) -> int:
             asyncio.run(serve(args))
         except KeyboardInterrupt:
             pass
+        except (ValueError, RuntimeError) as e:
+            log(f"  [!] {e}")
+            return 2
         return 0
     if args.cmd == "tunnel":
         from .tunnel import find_binary, tunnel_command

@@ -1,3 +1,20 @@
+# v0.4.3
+
+`--tor` routes the browser through Tor, with the existing `proxy:` setting untouched.
+
+- `--tor` uses `socks5://127.0.0.1:9050`; `--tor-port 9150` picks another port (e.g. Tor Browser/Orbot).
+  It is also available as `tor:` / `tor_port:` in config and `MBA_TOR` / `MBA_TOR_PORT`.
+- Fail closed: if no SOCKS5 proxy answers at the port, startup stops with a clear error instead of
+  connecting directly. `proxy:` and `tor` together are rejected; `--tor` with an external `--cdp-url`
+  browser is refused unless the Termux launcher applied the Tor flags to that Chromium.
+- Chromium runs with `<-loopback>` (localhost is proxied too), QUIC disabled, DNS prefetch disabled,
+  and WebRTC restricted to no non-proxied UDP. In Tor mode the URL guard skips local DNS resolution so
+  hostnames are resolved by Tor; literal private/metadata IPs and internal host names stay blocked.
+- `get_status` reports `tor` and `tor_proxy`; startup writes a `tor` audit event. Only browser traffic
+  is routed (not update/tunnel helper requests or the live-view/MCP listeners).
+- The Termux launcher accepts `--tor`/`--tor-port` and passes the same proxy/leak flags to the
+  Chromium it starts.
+
 # v0.4.2
 
 `navigate` now reports what the page actually shows, instead of returning an empty shell while a

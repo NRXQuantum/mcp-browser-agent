@@ -60,9 +60,14 @@ def _check_ip(ip, allow_localhost: bool) -> None:
 
 
 class UrlGuard:
-    def __init__(self, allow_localhost: bool = False, self_ports: set[int] | None = None):
+    def __init__(self, allow_localhost: bool = False, self_ports: set[int] | None = None,
+                 resolve_dns: bool = True):
         self.allow_localhost = allow_localhost
         self.self_ports = set(self_ports or ())
+        # Tor mode: hostnames are resolved by the SOCKS proxy, never by the local resolver
+        # (a local lookup for every visited host is a DNS leak). Literal IPs and internal
+        # host names are still rejected; loopback bypass is disabled on the browser side.
+        self.resolve_dns = resolve_dns
         self._dns: dict[str, tuple[float, list[str]]] = {}
 
     async def _resolve(self, host: str) -> list[str]:
@@ -124,11 +129,14 @@ class UrlGuard:
             if host == "localhost" or host.endswith(".localhost"):
                 if not self.allow_localhost:
                     raise Blocked("localhost access is disabled (enable allow_localhost for dev servers)")
-            addrs = await self._resolve(host)
-            for a in addrs:
-                if a in ("0.0.0.0", "::"):
-                    raise Blocked(f"address {a} is a DNS sinkhole/blocked answer for {host!r} (not a real server)")
-                _check_ip(ipaddress.ip_address(a), self.allow_localhost)
+            if self.resolve_dns:
+                addrs = await self._resolve(host)
+                for a in addrs:
+                    if a in ("0.0.0.0", "::"):
+                        raise Blocked(f"address {a} is a DNS sinkhole/blocked answer for {host!r} (not a real server)")
+                    _check_ip(ipaddress.ip_address(a), self.allow_localhost)
+            else:
+                addrs = []
         if self.allow_localhost and eff_port in self.self_ports and any(
                 ipaddress.ip_address(a).is_loopback for a in addrs):
             raise Blocked("the agent may not reach this server's own control/live-view ports")

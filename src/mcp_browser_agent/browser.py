@@ -33,6 +33,46 @@ SEARCH_ENGINES = {
 }
 
 
+# Chromium flags for Tor mode: no non-proxied WebRTC UDP, no QUIC (UDP bypasses a SOCKS proxy),
+# no DNS prefetch (avoids hostname leaks before the proxied request).
+TOR_CHROMIUM_ARGS = (
+    "--disable-quic",
+    "--dns-prefetch-disable",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+TOR_CDP_ENV = "MBA_TOR_CDP"      # set by the Termux launcher after it applies the same flags
+
+
+def tor_chromium_args() -> list[str]:
+    return list(TOR_CHROMIUM_ARGS)
+
+
+async def probe_tor_socks(port: int, timeout: float = 2.0) -> None:
+    """Fail closed unless a SOCKS5 endpoint answers at 127.0.0.1:<port>."""
+    endpoint = f"127.0.0.1:{int(port)}"
+    writer = None
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", int(port)), timeout)
+        writer.write(b"\x05\x01\x00")          # SOCKS5, one method: no authentication
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.readexactly(2), timeout)
+        if reply != b"\x05\x00":
+            raise RuntimeError(f"Tor SOCKS5 proxy at {endpoint} refused no-auth handshake")
+    except RuntimeError:
+        raise
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, EOFError, ValueError) as e:
+        raise RuntimeError(
+            f"Tor is required but no SOCKS5 proxy is reachable at {endpoint} "
+            f"({type(e).__name__}). Start Tor/Orbot or pass --tor-port; refusing to connect directly.") from e
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+
 def blocked_event(url: str, reason: str, top_level: bool = False) -> dict:
     """Activity-feed event for a blocked request.
 
@@ -432,6 +472,13 @@ class BrowserManager:
     # -- lifecycle -------------------------------------------------------------------------
     async def start(self) -> None:
         s = self.s
+        if s.tor:
+            if s.cdp_url and os.environ.get(TOR_CDP_ENV) != "1":
+                raise RuntimeError(
+                    "--tor cannot configure an already-running --cdp-url browser; start Chromium without "
+                    "--cdp-url, or let the Termux launcher start it with --tor")
+            await probe_tor_socks(s.tor_port)
+            self.rt.audit.write("tor", enabled=True, socks=f"127.0.0.1:{int(s.tor_port)}")
         if _on_termux():
             # Playwright's Node driver refuses to compute its browser cache path on Android.
             # The system Chromium is used directly (or over CDP), so no bundled browser is needed.
@@ -449,6 +496,8 @@ class BrowserManager:
                 "--password-store=basic", "--disable-save-password-bubble", "--disable-component-update",
                 "--enable-unsafe-swiftshader", "--force-color-profile=srgb", "--force-device-scale-factor=1",
                 f"--window-size={s.viewport_width},{s.viewport_height}"]
+        if s.tor:
+            args.extend(tor_chromium_args())
         if _on_termux():
             # Android/Termux: small /dev/shm and an unreliable sandbox namespace.
             args.append("--disable-dev-shm-usage")
@@ -473,7 +522,9 @@ class BrowserManager:
                 launch["channel"] = s.browser_channel
             elif s.stealth and s.headless and _full_chromium_available(self.pw):
                 launch["channel"] = "chromium"      # "new headless": real Chrome code path (plugins, window.chrome, ...)
-        if s.proxy:
+        if s.tor:
+            launch["proxy"] = {"server": s.tor_socks, "bypass": "<-loopback>"}
+        elif s.proxy:
             launch["proxy"] = {"server": s.proxy}
         # Service workers are allowed: blocking them is both a strong automation signal and
         # breaks many challenge/consent flows. Permissions are left at the browser default

@@ -51,6 +51,8 @@ class Settings:
     use_existing_context: bool = False   # CDP: adopt the browser's real profile/context (keeps cookies/clearance)
     browser_path: str | None = None      # custom Chromium executable (e.g. Termux)
     proxy: str | None = None
+    tor: bool = False                    # route the browser through Tor SOCKS5 (fail-closed)
+    tor_port: int = 9050                 # Tor SOCKS5 port on 127.0.0.1 (Tor Browser uses 9150)
     viewport_width: int = 1280
     viewport_height: int = 800
     default_search_engine: str = "duckduckgo"
@@ -98,6 +100,11 @@ class Settings:
             raise ValueError("mode must be 'safe' or 'trusted'")
         if self.transport not in ("stdio", "streamable-http"):
             raise ValueError("transport must be stdio or streamable-http")
+        if self.tor:
+            if not 1 <= int(self.tor_port) <= 65535:
+                raise ValueError("tor_port must be between 1 and 65535")
+            if self.proxy:
+                raise ValueError("config sets both proxy and tor; remove proxy or use one of them")
         from .addons import KNOWN
         bad = [a for a in self.addons if a not in KNOWN]
         if bad:
@@ -158,6 +165,11 @@ class Settings:
         """How long navigate waits for visible content, clamped to 1-60 seconds."""
         return max(1000, min(60000, int(self.ready_timeout_ms or 10000)))
 
+    @property
+    def tor_socks(self) -> str:
+        """Tor SOCKS5 endpoint used by `--tor` (dialled by Chromium, never by the guard)."""
+        return f"socks5://127.0.0.1:{int(self.tor_port or 9050)}"
+
     def prepare_dirs(self) -> None:
         for p in (self.home, self.downloads_dir, self.uploads_dir, self.data_dir, self.plugins_dir):
             Path(p).mkdir(parents=True, exist_ok=True)
@@ -211,9 +223,10 @@ def mixed_shared_access_error(settings: Settings, external_access: bool, live_re
 _LISTS = {"allowed_hosts", "allowed_origins", "trusted_scope", "allowed_domains", "blocked_domains", "enabled_tools", "addons"}
 _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_downloads", "stealth", "human_mouse",
           "use_existing_context", "human_verification", "tunnel", "tunnel_live", "allow_open_shared_mcp",
-          "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on", "ephemeral"}
+          "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on", "ephemeral", "tor"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
-         "max_download_mb", "nav_timeout_ms", "ready_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
+         "max_download_mb", "nav_timeout_ms", "ready_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars",
+         "tor_port"}
 
 
 def _coerce(name: str, v: Any) -> Any:

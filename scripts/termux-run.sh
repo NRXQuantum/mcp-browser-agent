@@ -42,6 +42,7 @@ Everything else is passed to `mcp-browser-agent serve`, e.g.:
   --port 8766  --mcp-port 8766    (same value = live view + /mcp on ONE port)
   --tunnel  --tunnel-live
   --trusted  --allowed-domain example.com  --enable-tools cookies,forms
+  --tor  --tor-port 9150   Tor SOCKS5 (default 9050); applies Chromium proxy/leak flags too
 
 Ports also come from config.yaml; the launcher no longer overrides them,
 so `port` and `mcp_port` can be set (or made equal) there.
@@ -73,6 +74,8 @@ START_BROWSER=1
 FRESH_PROFILE=0
 RESET_PROFILE=0
 UPDATE=0
+TOR=0
+TOR_PORT=9050
 EXTERNAL_CDP=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -89,6 +92,10 @@ while [ $# -gt 0 ]; do
     --browser-path)   [ $# -ge 2 ] || die "--browser-path needs a path"
                       START_BROWSER=0; ARGS+=("--browser-path" "$2"); shift 2 ;;
     --browser-path=*) START_BROWSER=0; ARGS+=("$1"); shift ;;
+    --tor)          TOR=1; ARGS+=(--tor); shift ;;
+    --tor-port)     [ $# -ge 2 ] || die "--tor-port needs a port"
+                    TOR=1; TOR_PORT="$2"; ARGS+=(--tor-port "$2"); shift 2 ;;
+    --tor-port=*)   TOR=1; TOR_PORT="${1#*=}"; ARGS+=("$1"); shift ;;
     -h|--help)     usage; exit 0 ;;
     *)             ARGS+=("$1"); shift ;;
   esac
@@ -252,6 +259,18 @@ if [ "$START_BROWSER" = 1 ]; then
   # many devices. The agent still runs inside the Android app sandbox.
   if [ "${MBA_CHROMIUM_NO_SANDBOX:-1}" != "0" ]; then
     CHROME_FLAGS=(--no-sandbox "${CHROME_FLAGS[@]}")
+  fi
+  if [ "$TOR" = 1 ]; then
+    case "$TOR_PORT" in ''|*[!0-9]*) die "--tor-port needs a numeric port" ;; esac
+    log "Tor: routing Chromium through socks5://127.0.0.1:$TOR_PORT (fail-closed)"
+    CHROME_FLAGS+=(
+      --proxy-server="socks5://127.0.0.1:$TOR_PORT"
+      --proxy-bypass-list='<-loopback>'
+      --disable-quic
+      --dns-prefetch-disable
+      --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+    )
+    export MBA_TOR_CDP=1
   fi
 
   # A file is not enough: it can exist a moment before the HTTP endpoint answers,
