@@ -76,6 +76,7 @@ RESET_PROFILE=0
 UPDATE=0
 TOR=0
 TOR_PORT=9050
+TOR_PORT_SET=0
 EXTERNAL_CDP=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -94,8 +95,8 @@ while [ $# -gt 0 ]; do
     --browser-path=*) START_BROWSER=0; ARGS+=("$1"); shift ;;
     --tor)          TOR=1; ARGS+=(--tor); shift ;;
     --tor-port)     [ $# -ge 2 ] || die "--tor-port needs a port"
-                    TOR=1; TOR_PORT="$2"; ARGS+=(--tor-port "$2"); shift 2 ;;
-    --tor-port=*)   TOR=1; TOR_PORT="${1#*=}"; ARGS+=("$1"); shift ;;
+                    TOR=1; TOR_PORT="$2"; TOR_PORT_SET=1; ARGS+=(--tor-port "$2"); shift 2 ;;
+    --tor-port=*)   TOR=1; TOR_PORT="${1#*=}"; TOR_PORT_SET=1; ARGS+=("$1"); shift ;;
     -h|--help)     usage; exit 0 ;;
     *)             ARGS+=("$1"); shift ;;
   esac
@@ -146,8 +147,29 @@ get_arg() {
 if ! has_arg --transport; then
   ARGS+=(--transport streamable-http)
 fi
+CONFIG_FILE=""
 if ! has_arg --config && [ -f "$REPO_DIR/config.yaml" ]; then
-  ARGS+=(--config "$REPO_DIR/config.yaml")
+  CONFIG_FILE="$REPO_DIR/config.yaml"
+  ARGS+=(--config "$CONFIG_FILE")
+fi
+# The launcher starts Chromium itself, so it must apply Tor flags when config.yaml (or env) enables Tor.
+ENV_TOR_DISABLED=0
+if [ "$TOR" = 0 ]; then
+  case "${MBA_TOR:-}" in
+    1|true|TRUE|yes|YES|on|ON) TOR=1 ;;
+    0|false|FALSE|no|NO|off|OFF) ENV_TOR_DISABLED=1 ;;
+  esac
+fi
+if [ "$TOR" = 0 ] && [ "$ENV_TOR_DISABLED" = 0 ] && [ -n "$CONFIG_FILE" ] && grep -Eq '^[[:space:]]*tor[[:space:]]*:[[:space:]]*(true|True|TRUE|yes|Yes|YES|on|On|ON|1)[[:space:]]*(#.*)?$' "$CONFIG_FILE"; then
+  TOR=1
+fi
+if [ "$TOR" = 1 ] && [ "$TOR_PORT_SET" = 0 ]; then
+  if [ -n "${MBA_TOR_PORT:-}" ]; then
+    TOR_PORT="$MBA_TOR_PORT"
+  elif [ -n "$CONFIG_FILE" ]; then
+    p=$(awk -F: '/^[[:space:]]*tor_port[[:space:]]*:/ {gsub(/[^0-9]/, "", $2); print $2; exit}' "$CONFIG_FILE")
+    [ -n "$p" ] && TOR_PORT="$p"
+  fi
 fi
 
 # Match the browser's locale/timezone to the Android device when not overridden.

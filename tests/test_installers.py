@@ -270,3 +270,41 @@ raise SystemExit(1)
     assert "--disable-quic" in args
     assert "--dns-prefetch-disable" in args
     assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+
+
+def test_termux_launcher_reads_tor_from_config(tmp_path):
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "termux-run.sh", scripts / "termux-run.sh")
+    (repo / "config.yaml").write_text("tor: true\ntor_port: 9150\n", encoding="utf-8")
+    agent = repo / ".venv" / "bin" / "mcp-browser-agent"
+    agent.parent.mkdir(parents=True)
+    _write_exe(agent, "#!/usr/bin/env bash\nexit 0\n")
+    chrome_args = tmp_path / "chrome.args"
+    chrome = _write_exe(tmp_path / "fake-chromium", f"""#!{sys.executable}
+import sys
+if "--version" in sys.argv[1:]:
+    print("Chromium 123.0.0.0")
+    raise SystemExit(0)
+with open({str(chrome_args)!r}, "w", encoding="utf-8") as fh:
+    fh.write("\\n".join(sys.argv[1:]))
+raise SystemExit(1)
+""")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "MBA_HOME": str(tmp_path / "data"),
+        "MBA_CHROMIUM_BIN": str(chrome),
+        "PLAYWRIGHT_NODEJS_PATH": "/bin/true",
+    }
+    env.pop("MBA_TOR", None)
+    env.pop("MBA_TOR_PORT", None)
+    proc = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--no-open"],
+        env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc.returncode != 0
+    args = chrome_args.read_text("utf-8")
+    assert "--proxy-server=socks5://127.0.0.1:9150" in args
+    assert "--proxy-bypass-list=<-loopback>" in args

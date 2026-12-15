@@ -12,8 +12,9 @@
   hostnames are resolved by Tor; literal private/metadata IPs and internal host names stay blocked.
 - `get_status` reports `tor` and `tor_proxy`; startup writes a `tor` audit event. Only browser traffic
   is routed (not update/tunnel helper requests or the live-view/MCP listeners).
-- The Termux launcher accepts `--tor`/`--tor-port` and passes the same proxy/leak flags to the
-  Chromium it starts.
+- The Termux launcher accepts `--tor`/`--tor-port`, reads `tor:`/`tor_port:` from its `config.yaml` and
+  `MBA_TOR`/`MBA_TOR_PORT`, and passes the same proxy/leak flags to the Chromium it starts. README and
+  TERMUX docs now give copy-paste command examples for the launcher, `serve` and config.yaml.
 
 # v0.4.2
 

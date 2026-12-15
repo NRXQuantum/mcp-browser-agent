@@ -134,19 +134,63 @@ Because shared mode reuses the live-view listener, `host`, TLS (`--tls-cert/--tl
 running, both public Origins are accepted for the live view while they run (each tunnel is an explicit human action).
 
 ### Use Tor (`--tor`)
-Start Tor or Orbot first, then add `--tor` to the same command:
+Start Tor (or Orbot) **before** starting the agent. Then pick the matching form below — the only change to an
+existing command is adding `--tor` (and `--tor-port N` only if Tor is not on the default port `9050`).
+
+**A. Termux — use the combined launcher** (it starts Chromium with the Tor/leak flags AND the agent):
 ```bash
-mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --trusted --tor
-mcp-browser-agent serve --tor --tor-port 9150          # Tor Browser SOCKS port (default: 9050)
-mcp-browser-agent-termux --tor                         # Termux launcher applies the flags to its Chromium
+# default Tor SOCKS port 9050
+mcp-browser-agent-termux --tor
+
+# exact same flags as your usual launcher command, with --tor added
+mcp-browser-agent-termux --tor --transport streamable-http --mcp-port 8766 --trusted
+
+# Tor on another port (Tor Browser / Orbot often use 9150)
+mcp-browser-agent-termux --tor --tor-port 9150
 ```
-- **Fail closed:** startup probes SOCKS5 at `127.0.0.1:<tor_port>` and refuses to run if nothing answers; it never falls back to a direct connection.
-- **Leak protections:** Chromium gets the Tor proxy with `<-loopback>` (localhost is proxied too), QUIC and DNS prefetch disabled, and WebRTC non-proxied UDP disabled.
-- **DNS:** in Tor mode the URL guard skips local DNS resolution so host names are resolved by Tor. Literal private/metadata IPs and internal host names remain blocked. `.onion` names pass through the proxy without local DNS.
-- **Config/env:** `tor: true` and `tor_port: 9150` in `config.yaml`, or `MBA_TOR=1` / `MBA_TOR_PORT=9150`.
-- **Existing `proxy:` setting stays:** it still configures a general non-Tor proxy; setting both `proxy` and `tor` is rejected. `--tor` cannot configure an external `--cdp-url` browser (the Termux launcher handles its own Chromium).
-- **Status/audit:** `get_status` reports `tor` and `tor_proxy`; startup writes a `tor` audit event.
-- **Scope:** only browser traffic is routed through Tor — `update`/tunnel helper requests and the live-view/MCP listeners are not. Tor hides your IP but not cookies/logins/profiles or browser fingerprint; use `--ephemeral` when you need a clean session. Sites may challenge Tor exits; the agent never bypasses CAPTCHA/human checks.
+
+**B. Desktop / VPS / `mcp-browser-agent serve`** (when `serve` launches Chromium itself; do not pass `--cdp-url`):
+```bash
+# minimal: stdio MCP + live view on the default ports
+mcp-browser-agent serve --tor
+
+# streamable-HTTP MCP + live view, with the usual trusted options
+mcp-browser-agent serve --tor --transport streamable-http --mcp-port 8766 --trusted
+
+# Tor on another port
+mcp-browser-agent serve --tor --tor-port 9150
+```
+Put `--tor` **after** the `serve` word: write `mcp-browser-agent serve --tor ...`, not
+`mcp-browser-agent --tor serve ...`.
+
+**C. Set it once in `config.yaml`** (then keep using your normal start command):
+```yaml
+# config.yaml
+tor: true
+tor_port: 9050        # change to 9150 for Tor Browser/Orbot
+```
+```bash
+mcp-browser-agent serve --config config.yaml
+mcp-browser-agent-termux          # the launcher also reads tor/tor_port from its repo config.yaml
+```
+Environment equivalent: `MBA_TOR=1` and `MBA_TOR_PORT=9150`. `--tor-port 9150` on the command line also implies
+`--tor` (no need to type both).
+
+**What it does / what you should see**
+- **Fail closed:** startup checks SOCKS5 at `127.0.0.1:<tor_port>`. If nothing answers, it stops with a clear error
+  instead of connecting directly.
+- **Leak protections:** Chromium uses the Tor proxy with `<-loopback>` (localhost is proxied too), QUIC and DNS
+  prefetch disabled, and WebRTC non-proxied UDP disabled.
+- **DNS:** Tor mode skips local DNS resolution so host names are resolved by Tor. Literal private/metadata IPs and
+  internal host names stay blocked; `.onion` names go to the proxy without local DNS.
+- **Check it:** ask the agent for `get_status`; it reports `tor: true` and `tor_proxy: "socks5://127.0.0.1:9050"`
+  (or your chosen port). Startup also writes a `tor` audit event.
+- **Common mistakes:** do not set both `proxy:` and `tor` (choose one); do not pair `--tor` with an external
+  `--cdp-url` on `serve` (use the Termux launcher, or let `serve` launch its own Chromium); check the port —
+  `9050` is the default, `9150` is typical for Tor Browser/Orbot.
+- **Scope:** only browser traffic is routed through Tor — `update`/tunnel helper requests and the live-view/MCP
+  listeners are not. Tor hides your IP but not cookies/logins/profiles or browser fingerprint; use `--ephemeral`
+  when you need a clean session. Sites may challenge Tor exits; the agent never bypasses CAPTCHA/human checks.
 
 ### Configuration file, environment and flags
 The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.3.0 example:

@@ -138,21 +138,27 @@ mcp-browser-agent-termux --tor                  # route Chromium through Tor SOC
 mcp-browser-agent-termux --tor --tor-port 9150  # Tor Browser's SOCKS port
 ```
 
-**Tor (`--tor`).** Start Tor/Orbot first; the launcher and `serve` both accept
-`--tor` (default port `9050`) and `--tor-port N`. The agent refuses to start if
-no SOCKS5 proxy answers at `127.0.0.1:<port>` (fail closed — it never falls back
-to a direct connection). Chromium is launched with the Tor proxy, `<-loopback>`
-(so even localhost requests go through the proxy), QUIC disabled, DNS prefetch
-disabled and WebRTC limited to non-proxied-UDP-off. In Tor mode the URL guard
-does not call the local resolver, so visited host names are resolved by Tor
-rather than your ISP's DNS. `get_status` reports `tor: true` and `tor_proxy`.
-The general `proxy:` setting still works for non-Tor proxies; setting both
-`proxy` and `tor` is rejected. `--tor` cannot be combined with an external
-`--cdp-url` browser (use the launcher, which applies the flags to its Chromium;
-without it the agent refuses rather than risk a direct leak). Tor is slower, so
-heavy pages may report `partial`/`empty`; raise `ready_timeout_ms`/`nav_timeout_ms`
-if needed. Only browser traffic is routed; `update`/tunnel helper requests and
-the live-view/MCP listeners are not.
+**Tor (`--tor`).** Start Tor/Orbot first. Then use one of these exact forms:
+```bash
+mcp-browser-agent-termux --tor                              # Termux launcher, Tor on default port 9050
+mcp-browser-agent-termux --tor --tor-port 9150               # Tor Browser / Orbot port
+mcp-browser-agent-termux --tor --transport streamable-http --mcp-port 8766 --trusted
+mcp-browser-agent serve --tor                              # when serve launches its own Chromium
+mcp-browser-agent serve --tor --tor-port 9150
+```
+`--tor-port N` also implies `--tor`. In `config.yaml`, set `tor: true` and optionally
+`tor_port: 9150`; the launcher reads those keys too (CLI flags override them).
+The agent refuses to start if no SOCKS5 proxy answers at `127.0.0.1:<port>` (fail closed — it
+never falls back to a direct connection). Chromium is launched with the Tor proxy,
+`<-loopback>` (so even localhost requests go through the proxy), QUIC disabled, DNS prefetch
+disabled and WebRTC limited to non-proxied-UDP-off. In Tor mode the URL guard does not call the
+local resolver, so visited host names are resolved by Tor rather than your ISP's DNS.
+`get_status` reports `tor: true` and `tor_proxy`. The general `proxy:` setting still works for
+non-Tor proxies; setting both `proxy` and `tor` is rejected. `--tor` cannot configure an already
+running external `--cdp-url` browser with `serve` (the Termux launcher starts its own Chromium and
+passes the flags). Tor is slower, so heavy pages may report `partial`/`empty`; raise
+`ready_timeout_ms`/`nav_timeout_ms` if needed. Only browser traffic is routed; `update`/tunnel
+helper requests and the live-view/MCP listeners are not.
 
 Termux always drives its system Chromium. Every built-in tool is enabled by
 default; disable any tool or group in the live view. `--enable-tools` remains
