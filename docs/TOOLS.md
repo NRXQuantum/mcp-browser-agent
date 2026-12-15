@@ -41,7 +41,7 @@ Every built-in tool is **enabled by default**; the human can disable any tool or
 | `hover` — Move the pointer over an element. | low | `browser.input` | `ref: str`?, `selector: str`? | Hover only; may reveal menus. |
 | `list_tabs` — List open tabs. | low | `tabs.read` | - | Lists tab URLs (secrets in query strings are redacted). |
 | `list_tools` — All tools with group, risk, scope and whether each is enabled. | low | `meta.read` | - | Read-only listing of tools and their state. |
-| `navigate` — Open a URL (http/https only) in the current tab. | medium | `browser.navigate` | `url: str` | Hard URL guard (scheme/SSRF/private IP) + domain policy: SAFE mode asks for unknown domains. |
+| `navigate` — Open a URL (http/https only) in the current tab and report what is visible once it renders. | medium | `browser.navigate` | `url: str` | Hard URL guard (scheme/SSRF/private IP) + domain policy: SAFE mode asks for unknown domains. |
 | `new_tab` — Open a new tab, optionally at a URL. | medium | `tabs.write` | `url: str`? | Opens a tab; URL goes through the same guard/policy. |
 | `press_key` — Press a key or combo, e.g. 'Enter', 'Tab', 'ControlOrMeta+A', 'PageDown'. | medium | `browser.input` | `key: str` | Single key or chord (e.g. Enter, Control+L). Same page sandbox; no OS-level keystrokes. |
 | `reload` — Reload (refresh) the page. hard=True bypasses the HTTP cache. | low | `browser.navigate` | `hard: bool`? | Reloads the current page; same request guard applies. |

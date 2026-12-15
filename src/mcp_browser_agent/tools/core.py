@@ -11,7 +11,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 from ..audit import redact_url
 from ..plugins import tool
 from ..runtime import ToolError
-from ..snapshot import SNAPSHOT_JS
+from ..snapshot import PAGE_STATE_JS, SNAPSHOT_JS
 
 
 PAY_WORDS = re.compile(r"\b(pay|buy now|purchase|place order|complete order|confirm payment|checkout|"
@@ -136,6 +136,80 @@ async def _fresh_snapshot(page, max_elements: int = 300) -> dict:
         return await page.evaluate(SNAPSHOT_JS, max_elements)
 
 
+READY_POLL_MS = 150
+READY_LOAD_SETTLE_MS = 1500
+
+
+async def _page_state(page) -> dict:
+    """Best-effort visible state; never raises while a navigation replaces the document."""
+    try:
+        return await page.evaluate(PAGE_STATE_JS)
+    except Exception:
+        return {"readyState": "loading", "title": "", "textLen": 0, "text": "", "els": 0}
+
+
+def _has_content(st: dict) -> bool:
+    return bool(str(st.get("text") or "").strip()) or int(st.get("els") or 0) > 0
+
+
+def _is_thin(d: dict) -> bool:
+    return not str(d.get("text") or "").strip() and not d.get("els")
+
+
+async def _wait_page_ready(page, deadline: float) -> tuple[str, dict, float]:
+    """Wait until something is visible, then briefly for the document's load event.
+
+    Returns (state, page_state, seconds_waited):
+      complete - visible content exists and document.readyState == "complete"
+      partial  - visible content exists but the document is still loading
+      empty    - nothing visible appeared before the deadline
+    """
+    t0 = time.monotonic()
+    st = await _page_state(page)
+    while True:
+        if _has_content(st):
+            if st.get("readyState") == "complete":
+                return "complete", st, time.monotonic() - t0
+            left = min(READY_LOAD_SETTLE_MS / 1000, deadline - time.monotonic())
+            if left > 0:
+                try:
+                    await page.wait_for_load_state("load", timeout=int(left * 1000))
+                except Exception:
+                    pass
+                st = await _page_state(page)
+            state = "complete" if st.get("readyState") == "complete" else "partial"
+            return state, st, time.monotonic() - t0
+        if time.monotonic() >= deadline:
+            return "empty", st, time.monotonic() - t0
+        await page.wait_for_timeout(READY_POLL_MS)
+        st = await _page_state(page)
+
+
+def _ready_report(ctx, url: str, resp, state: str, st: dict, waited: float, note: str = "") -> str:
+    status = getattr(resp, "status", None)
+    head = f"Loaded {url}" + (f" (status {status})" if status else "")
+    head += (f". state: {state} (readyState={st.get('readyState') or '?'}, "
+             f"waited {waited:.1f}s)")
+    lines = [head]
+    title = str(st.get("title") or "").strip()
+    if title:
+        lines.append(f"title: {ctx.wrap(title, 'page title')}")
+    lines.append(f"content: {int(st.get('els') or 0)} interactive elements, "
+                 f"{int(st.get('textLen') or 0)} chars of visible text")
+    text = str(st.get("text") or "").strip()
+    if text:
+        lines.append("preview:\n" + ctx.wrap(text[:300], url))
+    if note:
+        lines.append(note)
+    if state == "partial":
+        lines.append("The page is still loading; use wait_until(idle_ms=...) or snapshot for the rest. "
+                     "Do not send another navigate request.")
+    elif state == "empty":
+        lines.append("No readable content appeared yet, but the page may still be loading. Use snapshot later "
+                     "or wait_until(text=..., timeout=...); do not send another navigate request.")
+    return "\n".join(lines)
+
+
 def _search_query(url: str) -> tuple[str, str] | None:
     """Return (engine, query) for a known search-results URL, including Google's /sorry redirect."""
     from urllib.parse import parse_qs, unquote, urlparse
@@ -170,24 +244,42 @@ def _search_query(url: str) -> tuple[str, str] | None:
 @tool(group="core", scope="browser.navigate", risk="medium", core=True,
       security="Hard URL guard (scheme/SSRF/private IP) + domain policy: SAFE mode asks for unknown domains.")
 async def navigate(ctx, url: str) -> str:
-    """Open a URL (http/https only) in the current tab."""
+    """Open a URL (http/https only) in the current tab and report what is visible once it renders."""
     if "://" not in url and not url.startswith("about:"):
         url = "https://" + url
     await ctx.check_url(url)
     page = await ctx.page()
     before = page.url
+    t0 = time.monotonic()
+    # nav_timeout_ms is the hard limit for page operations; ready_timeout_ms is the shorter "open
+    # and render something" limit. A server that accepts the connection but never answers must not
+    # hold navigate for the full 30 s, so the request gets the render budget plus a small margin.
+    render_deadline = t0 + ctx.settings.ready_wait_ms / 1000
+    goto_timeout_ms = max(5000, min(ctx.settings.page_timeout_ms,
+                                    ctx.settings.ready_wait_ms + 2000))
     try:
-        resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded")
+        resp = await ctx.browser.goto(page, url, wait_until="domcontentloaded",
+                                      timeout=goto_timeout_ms)
     except PlaywrightTimeout:
         now = page.url
         if now.startswith(("http://", "https://")) and now != before and now != "about:blank":
             await ctx.browser.verify_page(page)
-            return (f"Opened {now}, but it did not finish loading within "
-                    f"{ctx.settings.page_timeout_ms / 1000:.0f}s (still loading). "
-                    f"Use wait_until or snapshot before acting.")
-        raise ToolError(f"navigate timed out after {ctx.settings.page_timeout_ms / 1000:.0f}s "
+            st = await _page_state(page)
+            await ctx.browser.verify_page(page)
+            state = "empty" if not _has_content(st) else (
+                "complete" if st.get("readyState") == "complete" else "partial")
+            return _ready_report(ctx, now, None, state, st, time.monotonic() - t0,
+                                 note=f"It did not finish loading within {goto_timeout_ms / 1000:.0f}s.")
+        raise ToolError(f"navigate timed out after {goto_timeout_ms / 1000:.0f}s "
                         f"and the page is still {now}; the site may be unreachable or blocking") from None
     await ctx.browser.verify_page(page)
+    state, st, waited = await _wait_page_ready(page, render_deadline)
+    # A client-side redirect or a late navigation may have moved us while waiting; never return
+    # content from a URL the hard guard has not re-checked.
+    await ctx.browser.verify_page(page)
+    ctx.rt.audit.write("page_ready", url=redact_url(page.url), state=state,
+                       waited_ms=int(waited * 1000), text_len=int(st.get("textLen") or 0),
+                       elements=int(st.get("els") or 0))
     from ..verification import detect
     found = await detect(page)
     if found:
@@ -199,7 +291,7 @@ async def navigate(ctx, url: str) -> str:
                              reason=found["kind"], via="navigate")
             result = await search(ctx, info[1], engine=fallback)
             return f"{info[0]} showed a human-verification page; retried the query on {fallback} instead. {result}"
-    return f"Loaded {page.url} (status {resp.status if resp else '?'}). Title: {ctx.wrap(await page.title(), 'title')}"
+    return _ready_report(ctx, page.url, resp, state, st, waited)
 
 
 @tool(group="core", scope="browser.navigate", core=True, security="Reloads the current page; same request guard applies.")
@@ -282,6 +374,22 @@ async def snapshot(ctx, max_elements: int = 80,
     """
     page = await ctx.page()
     d = await _fresh_snapshot(page, 300)
+    if _is_thin(d):
+        # A client-rendered app can be briefly blank even after navigate's ready wait. Give it a
+        # short bounded chance instead of returning an empty listing that invites another navigate.
+        for delay in (300, 600):
+            await page.wait_for_timeout(delay)
+            try:
+                d = await _fresh_snapshot(page, 300)
+            except Exception:
+                break
+            if not _is_thin(d):
+                break
+    st = await _page_state(page)
+    state = ("empty" if not _has_content(st)
+             else "complete" if st.get("readyState") == "complete" else "partial")
+    if state == "empty" and not _is_thin(d):
+        state = "partial"          # snapshot beat the state probe to a just-rendered page
     ctx.browser.remember_refs(page, d["els"])
     els = d["els"]
     baseline = ctx.browser.snapshot_baseline(page) if mode in ("auto", "diff") else None
@@ -330,6 +438,14 @@ async def snapshot(ctx, max_elements: int = 80,
         if len(text) > 800:
             lines.append("(text truncated; use get_text for the full page)")
 
+    state_line = (f"state: {state} (readyState={st.get('readyState') or '?'}, "
+                  f"{int(st.get('els') or 0)} interactive elements)")
+    if state == "empty":
+        hint = ("The page looks blank: no visible text or interactive element yet. It may still be loading; "
+                "use wait_until(text=..., idle_ms=...) or wait_for(state='networkidle') instead of navigating again.")
+        lines = [state_line, hint, *lines]
+    else:
+        lines = [state_line, *lines]
     body = "\n".join(lines)
     ctx.browser.remember_shown(page, els)
     return f"url: {page.url}\n" + ctx.wrap(body, page.url)

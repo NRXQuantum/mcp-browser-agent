@@ -289,11 +289,12 @@ def test_blocked_event_groups_sinkholed_subresources_only():
 
 def test_config_precedence(tmp_path, monkeypatch):
     f = tmp_path / "c.yaml"
-    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\nnav_timeout_ms: 45000\nallow_remote_mcp: true\n")
+    f.write_text("port: 1111\nmode: safe\nenabled_tools: [cookies]\nnav_timeout_ms: 45000\nready_timeout_ms: 9000\nallow_remote_mcp: true\n")
     monkeypatch.setenv("MBA_PORT", "2222")
     s = load_settings(str(f), {"port": 3333})
     assert s.port == 3333 and s.enabled_tools == ["cookies"]
     assert s.nav_timeout_ms == 45000 and s.page_timeout_ms == 45000
+    assert s.ready_timeout_ms == 9000 and s.ready_wait_ms == 9000
     assert load_settings(str(f)).allow_remote_mcp is True
     assert load_settings(str(f)).port == 2222
     monkeypatch.delenv("MBA_PORT")
@@ -301,6 +302,7 @@ def test_config_precedence(tmp_path, monkeypatch):
     assert Settings().mode == "safe" and Settings().host == "127.0.0.1" and Settings().allow_localhost
     assert Settings().tools_default_on
     assert Settings(nav_timeout_ms=1).page_timeout_ms == 5000 and Settings(nav_timeout_ms=10**9).page_timeout_ms == 180000
+    assert Settings(ready_timeout_ms=1).ready_wait_ms == 1000 and Settings(ready_timeout_ms=10**9).ready_wait_ms == 60000
     f.write_text("bogus: 1\n")
     with pytest.raises(ValueError):
         load_settings(str(f))

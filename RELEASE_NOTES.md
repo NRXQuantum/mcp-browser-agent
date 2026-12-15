@@ -1,3 +1,24 @@
+# v0.4.2
+
+`navigate` now reports what the page actually shows, instead of returning an empty shell while a
+client-rendered page is still loading.
+
+- After DOMContentLoaded, `navigate` waits for visible text or an interactive element, then briefly
+  for the document's `load` event. It stops as soon as content exists, so fast pages are unaffected.
+- The result says `state: complete`, `state: partial` or `state: empty`, with the title, element
+  count and a short text preview. A partial/empty result explicitly says not to send another
+  `navigate`; use `wait_until(idle_ms=...)` or `snapshot` for the rest.
+- `ready_timeout_ms` (default 10000, clamped 1000-60000) bounds that wait. It also caps the
+  initial page request (plus a 2 s margin), so a server that accepts the connection but never
+  responds returns in about 12 s instead of waiting the full `nav_timeout_ms`. A page that never
+  renders returns `empty` with what is visible; `nav_timeout_ms` remains the hard limit for the
+  other page operations.
+- `snapshot` retries a completely blank document twice (300 ms then 600 ms) and labels the result
+  `complete`/`partial`/`empty`, so the model does not re-navigate just to get the same blank page.
+- The per-tab ref generation and the URL/redirect guards are unchanged; content is only returned
+  after `verify_page` has re-checked the final URL. An audit `page_ready` event records the state,
+  wait time, text length and element count.
+
 # v0.4.1
 
 `.zip` attachments can now be uploaded and attached (for example in Gmail), without loosening

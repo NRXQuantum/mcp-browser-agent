@@ -26,6 +26,24 @@ SNAPSHOT_JS = """(max) => {
 }"""
 
 
+# Cheap "has this page rendered something yet?" probe used after a navigation. It deliberately
+# uses innerText (what snapshot shows) rather than textContent, so an inline <script> bundle does
+# not make an empty SPA shell look ready. Called at most every 150 ms until content appears.
+PAGE_STATE_JS = """() => {
+ const sel='a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=textbox],[role=combobox],[onclick],[contenteditable=""],[contenteditable=true]';
+ let els=0;
+ for (const el of document.querySelectorAll(sel)) {
+  const r=el.getBoundingClientRect(), cs=getComputedStyle(el);
+  if (r.width>=2 && r.height>=2 && cs.visibility!=='hidden' && cs.display!=='none') els++;
+  if (els>=250) break;
+ }
+ let text='';
+ try { text=(document.body?document.body.innerText:'').trim(); } catch (e) {}
+ return {readyState:document.readyState, title:(document.title||'').slice(0,200),
+   textLen:text.length, text:text.slice(0,400), els, hidden:!!document.hidden, url:location.href};
+}"""
+
+
 # Re-attach an old ref to the element it described, but only on a confident unique match.
 # This fixes "ref went stale after a small DOM re-render" without ever clicking a guess: when
 # two elements score equally we return `ambiguous` and the caller asks for a fresh snapshot.

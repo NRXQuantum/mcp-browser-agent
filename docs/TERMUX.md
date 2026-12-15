@@ -261,8 +261,12 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   ad-blocker on the device is answering those ad/analytics hosts with `0.0.0.0`/`::`.
   The SSRF guard refuses non-public addresses, so the requests are blocked (harmless).
   Subresources are now grouped into one "N tracker/ad requests" line instead of flooding
-  the feed; the audit log still records every request. If `navigate` times out on a heavy
-  page, raise `nav_timeout_ms` in `config.yaml` (5000-180000, default 30000) and restart.
+  the feed; the audit log still records every request. `navigate` now waits for visible
+  content after DOMContentLoaded (`ready_timeout_ms`, default 10000) and reports
+  `state: complete`, `partial` or `empty`; it also caps the initial request at that
+  budget plus 2 s, so a server that never answers returns in about 12 s rather than
+  hanging. Raise `nav_timeout_ms` for a genuinely slow page (5000-180000, default
+  30000), or `ready_timeout_ms` if the first paint is late.
 * **`connect_over_cdp ... ECONNREFUSED 127.0.0.1:<port>` right after
   "Chromium ready"** — an older launcher reused the `DevToolsActivePort`
   left by a killed run. The current launcher deletes that file and waits for

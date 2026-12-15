@@ -80,7 +80,8 @@ class Settings:
     tools_default_on: bool = True        # every built-in tool is available; opt out per tool/group in the live view
     plugins_dir: str | None = None
     max_download_mb: int = 100
-    nav_timeout_ms: int = 30000          # page-load limit; raise it for heavy sites (clamped 5-180 s)
+    nav_timeout_ms: int = 30000          # hard page-load limit; raise it for heavy sites (clamped 5-180 s)
+    ready_timeout_ms: int = 10000        # how long navigate waits for visible content (also caps the initial request)
     max_upload_mb: int = 25              # one file uploaded by the human through the live view
     uploads_quota_mb: int = 200          # total size of the uploads dir
     allow_risky_downloads: bool = False  # still blocks executables unless true
@@ -152,6 +153,11 @@ class Settings:
         """Navigation timeout used by every goto/reload, clamped to a sane 5-180 seconds."""
         return max(5000, min(180000, int(self.nav_timeout_ms or 30000)))
 
+    @property
+    def ready_wait_ms(self) -> int:
+        """How long navigate waits for visible content, clamped to 1-60 seconds."""
+        return max(1000, min(60000, int(self.ready_timeout_ms or 10000)))
+
     def prepare_dirs(self) -> None:
         for p in (self.home, self.downloads_dir, self.uploads_dir, self.data_dir, self.plugins_dir):
             Path(p).mkdir(parents=True, exist_ok=True)
@@ -207,7 +213,7 @@ _BOOLS = {"headless", "allow_localhost", "insecure_http_remote", "allow_risky_do
           "use_existing_context", "human_verification", "tunnel", "tunnel_live", "allow_open_shared_mcp",
           "allow_remote_mcp", "persist_token", "search_fallback", "tools_default_on", "ephemeral"}
 _INTS = {"port", "mcp_port", "rate_limit_per_min", "approval_timeout", "viewport_width", "viewport_height",
-         "max_download_mb", "nav_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
+         "max_download_mb", "nav_timeout_ms", "ready_timeout_ms", "max_upload_mb", "uploads_quota_mb", "max_output_chars"}
 
 
 def _coerce(name: str, v: Any) -> Any:
