@@ -1,10 +1,13 @@
 """Download/upload sandbox helpers: safe names, executable blocking, magic-byte sniffing."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import secrets
-from pathlib import Path
+import stat as statmod
+import zipfile
+from pathlib import Path, PurePosixPath
 
 BLOCKED_EXT = {
     "exe", "msi", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
@@ -50,32 +53,84 @@ UPLOAD_IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
 UPLOAD_VIDEO_EXT = {"mp4", "m4v", "mov", "webm", "mkv"}
 UPLOAD_AUDIO_EXT = {"mp3", "wav", "m4a", "ogg", "oga"}
 UPLOAD_TEXT_EXT = {"txt", "csv", "md", "json"}
-UPLOAD_EXT = UPLOAD_IMAGE_EXT | UPLOAD_VIDEO_EXT | UPLOAD_AUDIO_EXT | UPLOAD_TEXT_EXT | {"pdf"}
+UPLOAD_ARCHIVE_EXT = {"zip"}
+UPLOAD_EXT = UPLOAD_IMAGE_EXT | UPLOAD_VIDEO_EXT | UPLOAD_AUDIO_EXT | UPLOAD_TEXT_EXT | {"pdf"} | UPLOAD_ARCHIVE_EXT
+# A .zip is attached as-is (never extracted here), but its index is checked so it cannot carry
+# active content or a decompression bomb to wherever it is uploaded.
+MAX_ZIP_ENTRIES = 2000
+MAX_ZIP_UNCOMPRESSED = 200 * 1024 * 1024
 _MIME = {
     "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif",
     "webp": "image/webp", "bmp": "image/bmp", "mp4": "video/mp4", "m4v": "video/mp4",
     "mov": "video/quicktime", "webm": "video/webm", "mkv": "video/x-matroska",
     "mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "ogg": "audio/ogg",
     "oga": "audio/ogg", "pdf": "application/pdf", "txt": "text/plain", "csv": "text/csv",
-    "md": "text/markdown", "json": "application/json",
+    "md": "text/markdown", "json": "application/json", "zip": "application/zip",
 }
 
 
-def sniff_upload(name: str, head: bytes) -> tuple[str, str]:
+def check_zip(source) -> None:
+    """Refuse a .zip that could smuggle active content or bomb an extractor.
+
+    The archive is inspected, never extracted: every entry must be a plain file/folder with a safe
+    relative path, no executables/scripts, macros, HTML/SVG or nested archives, no symlinks, and no
+    encryption (an encrypted entry cannot be inspected). This covers the common "attach a zip"
+    case without letting the upload sandbox park malware in the browser.
+    """
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError) as e:
+        raise ValueError(f"not a valid zip archive ({e})") from None
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"zip has more than {MAX_ZIP_ENTRIES} entries")
+        total = 0
+        for i in infos:
+            if i.flag_bits & 0x1:
+                raise ValueError(f"encrypted zip entry cannot be checked: {i.filename[:80]}")
+            name = i.filename.replace("\\", "/")
+            parts = PurePosixPath(name).parts
+            if not parts or name.startswith("/") or (parts and ":" in parts[0]) or ".." in parts:
+                raise ValueError(f"zip entry has an unsafe path: {i.filename[:80]}")
+            if statmod.S_ISLNK(i.external_attr >> 16):
+                raise ValueError(f"zip entry is a symlink: {i.filename[:80]}")
+            for e in name.lower().split(".")[1:]:
+                if e in BLOCKED_EXT:
+                    raise ValueError(f"zip contains a blocked file type .{e}")
+            e = ext_of(name)
+            if e in WARN_EXT:
+                raise ValueError(f"zip contains .{e}, which can carry active or archived content")
+            total += i.file_size
+            if total > MAX_ZIP_UNCOMPRESSED:
+                raise ValueError(f"zip expands to more than {MAX_ZIP_UNCOMPRESSED // (1024 * 1024)} MB")
+            if i.file_size > 10 * 1024 * 1024 and i.compress_size and i.file_size / i.compress_size > 200:
+                raise ValueError(f"zip entry looks like a decompression bomb: {i.filename[:80]}")
+
+
+def sniff_upload(name: str, head: bytes, data: bytes | None = None, path: Path | None = None) -> tuple[str, str]:
     """Validate an uploaded file by extension *and* magic bytes; return (kind, mime).
 
-    Only images, video, audio, PDF and plain text are accepted. HTML/SVG/scripts and
-    unknown or mismatched content raise ValueError, so the live view cannot be used to
-    park active content in the sandbox.
+    Images, video, audio, PDF, plain text and checked .zip archives are accepted. HTML/SVG/scripts,
+    unknown or mismatched content, and unsafe archives raise ValueError, so the live view cannot be
+    used to park active content in the sandbox. A .zip needs its full contents (`data` or `path`).
     """
     ext = ext_of(name)
     if ext in BLOCKED_EXT:
         raise ValueError(f"executable/script file type .{ext} is blocked")
     if ext not in UPLOAD_EXT:
-        raise ValueError("unsupported file type; use an image, video, audio, PDF or text file")
+        raise ValueError("unsupported file type; use an image, video, audio, PDF, text file or .zip archive")
     for sig, label in _MAGIC:
         if head.startswith(sig):
             raise ValueError(f"content looks like a {label}")
+    if ext in UPLOAD_ARCHIVE_EXT:
+        if head[:4] not in (b"PK\x03\x04", b"PK\x05\x06"):
+            raise ValueError("content does not look like a zip archive")
+        source = path if path is not None else data
+        if source is None:
+            raise ValueError("a zip archive is checked from its full contents")
+        check_zip(source)
+        return "archive", _MIME["zip"]
     kind = ""
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         kind = "image"
@@ -121,9 +176,10 @@ def image_size(path: Path) -> tuple[int, int] | None:
 
 def upload_meta(path: Path) -> dict:
     """Metadata for one file in the uploads dir (kind/mime from a small head read)."""
-    head = path.read_bytes()[:4096]
+    with path.open("rb") as fh:
+        head = fh.read(4096)
     try:
-        kind, mime = sniff_upload(path.name, head)
+        kind, mime = sniff_upload(path.name, head, path=path)
     except ValueError as e:
         kind, mime = "blocked", str(e)
     meta = {"name": path.name, "size": path.stat().st_size, "kind": kind, "mime": mime}

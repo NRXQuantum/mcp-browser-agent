@@ -30,7 +30,7 @@ const post = async (path, body) => {
 };
 
 // ---------- human uploads (live view -> sandbox uploads dir) ----------
-const UPLOAD_ACCEPT = "image/*,video/*,audio/*,.pdf,.txt,.csv,.md,.json";
+const UPLOAD_ACCEPT = "image/*,video/*,audio/*,.pdf,.txt,.csv,.md,.json,.zip";
 const fmtSize = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
 function putFile(file) {
   return new Promise((resolve, reject) => {
@@ -281,7 +281,7 @@ async function renderPanel() {
     });
     p.replaceChildren(
       el("div", { class: "btns" }, el("button", { class: "primary", onclick: () => picker.click() }, "Choose files"), picker),
-      el("div", { class: "mut" }, "Pick a file, paste it (Ctrl+V) or drag it anywhere in the live view. Images, video, audio, PDF or text. The agent can then attach it with upload_file."),
+      el("div", { class: "mut" }, "Pick a file, paste it (Ctrl+V) or drag it anywhere in the live view. Images, video, audio, PDF, text or a .zip whose contents pass the scan. The agent can then attach it with upload_file."),
       el("div", { class: "mut" }, `Used ${fmtSize(data.used || 0)} of ${data.quota_mb || 0} MB · max ${data.max_mb || 0} MB per file`),
       ...(rows.length ? rows : [el("div", { class: "mut" }, "No uploads yet.")]));
   } else if (tab === "tools") {

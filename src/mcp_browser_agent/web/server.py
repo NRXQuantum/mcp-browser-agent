@@ -452,7 +452,8 @@ def create_app(rt: Runtime, auth: Auth, port: int, tls: bool, mcp_app=None, mcp_
         if not body:
             return JSONResponse({"error": "empty file"}, status_code=400)
         try:
-            kind, mime = files.sniff_upload(name, bytes(body[:4096]))
+            blob = bytes(body)
+            kind, mime = files.sniff_upload(name, blob[:4096], data=blob)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=415)
         if kind == "image":

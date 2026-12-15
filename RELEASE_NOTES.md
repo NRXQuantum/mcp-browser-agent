@@ -1,3 +1,19 @@
+# v0.4.1
+
+`.zip` attachments can now be uploaded and attached (for example in Gmail), without loosening
+the upload sandbox.
+
+- The live view's Files tab and `upload_file` accept `.zip` in addition to images, video, audio,
+  PDF and text.
+- A zip is inspected before it is stored, never extracted: every entry must be a plain file or
+  folder with a safe relative path. Entries with executables/scripts (`BLOCKED_EXT`), macros,
+  HTML/SVG or nested archives, symlinks, absolute/drive/`..` paths or encryption are refused, as
+  are archives over 2,000 entries / 200 MB uncompressed or with a decompression bomb ratio.
+- Clean zips report `kind: "archive"` in the Files panel and `list_uploads`; blocked ones say why
+  (HTTP 415 / a tool error), so the agent can explain and never silently attaches something else.
+- Gmail/Google still block archives containing executable files on their side; that is their
+  policy and the agent does not bypass it — the local check just makes the failure clear early.
+
 # v0.4.0
 
 Login/cookie persistence is now the default on **every** platform.

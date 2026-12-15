@@ -231,6 +231,49 @@ def test_upload_sniffing_accepts_real_media_and_rejects_active_or_mismatched_con
         sniff_upload("note.txt", b"  <!doctype html><script>alert(1)</script>")
 
 
+def test_zip_uploads_need_safe_contents(tmp_path):
+    from conftest import zip_bytes
+    good = zip_bytes({"notes.txt": b"hello", "docs/report.pdf": b"%PDF-1.7\nx"})
+    assert sniff_upload("bundle.zip", good[:4096], data=good) == ("archive", "application/zip")
+    p = tmp_path / "bundle.zip"
+    p.write_bytes(good)
+    assert sniff_upload("bundle.zip", good[:4096], path=p)[0] == "archive"
+    for blob in (zip_bytes({"tool.exe": b"MZ\x90"}),                  # executable inside
+                 zip_bytes({"run.sh": b"#!/bin/sh"}),                 # script inside
+                 zip_bytes({"../escape.txt": b"x"}),                  # path traversal
+                 zip_bytes({"/abs.txt": b"x"}),                       # absolute path
+                 zip_bytes({"C:/win.txt": b"x"}),                     # drive path
+                 zip_bytes({"nested.zip": zip_bytes({"a.txt": b"x"})}),   # nested archive
+                 zip_bytes({"page.html": b"<html>x</html>"}),         # active content
+                 zip_bytes({"macro.docm": b"x"})):                    # macro document
+        with pytest.raises(ValueError):
+            sniff_upload("bundle.zip", blob[:4096], data=blob)
+    with pytest.raises(ValueError):          # the full contents are required to inspect it
+        sniff_upload("bundle.zip", good[:4096])
+    with pytest.raises(ValueError):          # a .zip name does not make arbitrary bytes a zip
+        sniff_upload("bundle.zip", b"nope", data=b"nope")
+
+
+def test_zip_upload_limits_and_symlinks(monkeypatch):
+    import zipfile
+    from mcp_browser_agent import files
+    from conftest import zip_bytes
+    blob = zip_bytes({"big.txt": b"x" * 1000})
+    original = files.MAX_ZIP_UNCOMPRESSED
+    monkeypatch.setattr(files, "MAX_ZIP_UNCOMPRESSED", 10)
+    with pytest.raises(ValueError, match="expands"):
+        files.check_zip(blob)
+    monkeypatch.setattr(files, "MAX_ZIP_UNCOMPRESSED", original)
+    link = zipfile.ZipInfo("link")
+    link.external_attr = (0o120777 << 16)
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(link, "/etc/passwd")
+    with pytest.raises(ValueError, match="symlink"):
+        files.check_zip(buf.getvalue())
+
+
 def test_blocked_event_groups_sinkholed_subresources_only():
     from mcp_browser_agent.browser import blocked_event
     reason = "address 0.0.0.0 is private/loopback/link-local/reserved (SSRF protection)"

@@ -154,8 +154,8 @@ async def _drop_file(ctx, page, path, ref: str, selector: str) -> str:
 async def list_uploads(ctx) -> str:
     """Files the human uploaded through the live view (name, kind, size, image dimensions).
 
-    Use a name from this list with upload_file. If it is empty, ask the user to add the image/video
-    in the live view's Files tab (they can pick, paste or drag it there)."""
+    Use a name from this list with upload_file. If it is empty, ask the user to add the file in the
+    live view's Files tab (they can pick, paste or drag it there)."""
     from .. import files
     vd = ctx.settings.uploads_dir
     rows = []
@@ -174,7 +174,7 @@ async def list_uploads(ctx) -> str:
 
 @tool(group="forms", scope="files.upload", risk="critical", timeout=120,
       security="Uploads ONLY files from the sandbox uploads dir (never arbitrary paths, so the agent cannot read the user's files). "
-               "Images/video/audio/PDF/text only; executables blocked. Approval in SAFE mode.")
+               "Images/video/audio/PDF/text and checked .zip archives only; executables and unsafe archives blocked. Approval in SAFE mode.")
 async def upload_file(ctx, filename: str, ref: str = "", selector: str = "", drop: bool = False) -> str:
     """Attach a file from the live-view uploads folder to a file input, or drop it on an element.
 
@@ -188,8 +188,10 @@ async def upload_file(ctx, filename: str, ref: str = "", selector: str = "", dro
     if p.stat().st_size > max(1, int(ctx.settings.max_upload_mb)) * 1024 * 1024:
         raise ToolError(f"file is larger than {ctx.settings.max_upload_mb} MB")
     try:
-        kind, _mime = files.sniff_upload(p.name, p.read_bytes()[:4096])
-    except ValueError as e:
+        with p.open("rb") as fh:
+            head = fh.read(4096)
+        kind, _mime = files.sniff_upload(p.name, head, path=p)
+    except (OSError, ValueError) as e:
         raise ToolError(f"upload blocked: {e}") from None
     page = await ctx.page()
     target = f"ref {ref}" if ref else (selector or "the first visible file input")

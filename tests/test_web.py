@@ -10,7 +10,7 @@ import uvicorn
 import websockets
 from playwright.async_api import async_playwright
 
-from conftest import PNG, browser_launch_kwargs, call, decide, make_runtime
+from conftest import PNG, browser_launch_kwargs, call, decide, make_runtime, zip_bytes
 from mcp_browser_agent.web.server import Auth, create_app
 
 TOKEN = "test-token-0123456789"
@@ -177,6 +177,15 @@ async def test_uploads_api_auth_types_limits_and_delete(live):
                            ("fake.mp4", PNG)):
             r = await c.post("/api/uploads", content=body, headers={**up, "X-File-Name": name})
             assert r.status_code == 415, name
+        # a clean .zip is accepted (Gmail attachments); a zip carrying an executable is not
+        zup = {**up, "Content-Type": "application/zip"}
+        r = await c.post("/api/uploads", content=zip_bytes({"notes.txt": b"hello"}),
+                         headers={**zup, "X-File-Name": "bundle.zip"})
+        assert r.status_code == 200, r.text
+        assert r.json()["upload"]["kind"] == "archive"
+        r = await c.post("/api/uploads", content=zip_bytes({"tool.exe": b"MZ\x90"}),
+                         headers={**zup, "X-File-Name": "evil.zip"})
+        assert r.status_code == 415
         # traversal is flattened into the uploads dir, never escaped
         r = await c.post("/api/uploads", content=PNG, headers={**up, "X-File-Name": "..%2F..%2Fescape.png"})
         assert r.status_code == 200 and r.json()["upload"]["name"] == "escape.png"
