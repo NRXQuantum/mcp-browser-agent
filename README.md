@@ -12,6 +12,7 @@ A **security-first MCP server** that lets an AI agent drive a real (sandboxed) C
 * **Screen recording**: `record_video` captures a fixed clip, or `start_recording`/`stop_recording` records while the agent keeps working — whole viewport, one element (`ref`) or a rectangle, with custom seconds/fps/quality/bitrate/resolution. It returns a labelled storyboard (and `video_frames` re-reads any saved moment), saved as MP4/WebM/GIF in the sandbox; no audio.
 * **Files you share**: add images, video, audio, PDF, text or a checked `.zip` in the live view's **Files** tab — pick, paste (`Ctrl+V`) or drag them anywhere onto the live view. They land in the sandbox `uploads/` folder (25 MB per file, 200 MB total by default), so the agent can attach one with `upload_file` (file inputs or real drag-and-drop zones) or read it as text/OCR. The agent only ever sees that folder, and **only you can delete files** — "Delete" in the Files panel; there is no agent delete tool.
 * **Local dev servers work**: loopback (`localhost`, `127.0.0.1`, `::1`) is allowed, except the agent's own control/live-view ports. Private LAN and cloud-metadata addresses stay blocked.
+* **Tor mode (`--tor`)**: route Chromium through Tor SOCKS5 (default `127.0.0.1:9050`; `--tor-port 9150` for Tor Browser/Orbot), fail closed if Tor is unreachable, disable the loopback proxy bypass / QUIC / DNS prefetch / non-proxied WebRTC UDP, and resolve hostnames through Tor instead of local DNS. `get_status` and the audit log report Tor. See [Use Tor](#use-tor---tor).
 * **Browser selection**: Termux uses its system Chromium; on desktop the agent detects Brave/Chrome/Chromium (and asks when both Brave and Chrome/Chromium are installed).
 * Python ≥ 3.10, MIT licensed. Built on the official MCP SDK + Playwright + Starlette (see [Credits](#credits--acknowledgements)).
 
@@ -131,6 +132,21 @@ Because shared mode reuses the live-view listener, `host`, TLS (`--tls-cert/--tl
 `allowed_origins` and `rate_limit_per_min` apply to both surfaces; the live view still needs its token/password and
 `/mcp` still needs its bearer token (unless `external-access`). If both the MCP tunnel and the live-view tunnel are
 running, both public Origins are accepted for the live view while they run (each tunnel is an explicit human action).
+
+### Use Tor (`--tor`)
+Start Tor or Orbot first, then add `--tor` to the same command:
+```bash
+mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --trusted --tor
+mcp-browser-agent serve --tor --tor-port 9150          # Tor Browser SOCKS port (default: 9050)
+mcp-browser-agent-termux --tor                         # Termux launcher applies the flags to its Chromium
+```
+- **Fail closed:** startup probes SOCKS5 at `127.0.0.1:<tor_port>` and refuses to run if nothing answers; it never falls back to a direct connection.
+- **Leak protections:** Chromium gets the Tor proxy with `<-loopback>` (localhost is proxied too), QUIC and DNS prefetch disabled, and WebRTC non-proxied UDP disabled.
+- **DNS:** in Tor mode the URL guard skips local DNS resolution so host names are resolved by Tor. Literal private/metadata IPs and internal host names remain blocked. `.onion` names pass through the proxy without local DNS.
+- **Config/env:** `tor: true` and `tor_port: 9150` in `config.yaml`, or `MBA_TOR=1` / `MBA_TOR_PORT=9150`.
+- **Existing `proxy:` setting stays:** it still configures a general non-Tor proxy; setting both `proxy` and `tor` is rejected. `--tor` cannot configure an external `--cdp-url` browser (the Termux launcher handles its own Chromium).
+- **Status/audit:** `get_status` reports `tor` and `tor_proxy`; startup writes a `tor` audit event.
+- **Scope:** only browser traffic is routed through Tor — `update`/tunnel helper requests and the live-view/MCP listeners are not. Tor hides your IP but not cookies/logins/profiles or browser fingerprint; use `--ephemeral` when you need a clean session. Sites may challenge Tor exits; the agent never bypasses CAPTCHA/human checks.
 
 ### Configuration file, environment and flags
 The full annotated set of keys is in [config.example.yaml](config.example.yaml). A minimal v0.3.0 example:
