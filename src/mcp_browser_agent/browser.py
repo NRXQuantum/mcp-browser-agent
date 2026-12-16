@@ -654,6 +654,14 @@ class BrowserManager:
             # hops are still validated by _on_request; see docs/SECURITY_MODEL.md.
             await _safe(route.continue_())
             return
+        if self.s.tor or self.s.proxy:
+            # route.fetch() runs in Playwright's own request stack. When the browser was started
+            # with a command-line proxy (notably the Termux launcher + --tor over CDP) that stack
+            # does not inherit the browser proxy, so a synthetic fetch would leak the real IP.
+            # Native navigation stays inside Chromium's proxy; redirect hops are still checked in
+            # _on_request before they are followed.
+            await _safe(route.continue_())
+            return
         # Non-idempotent top-level navigations (a form POST, e.g. a login submit) must reach the
         # server exactly once and with Chromium's real headers. route.fetch() replays the body but
         # sends no Sec-Fetch-Mode/Dest, and servers that bind the response to a real navigation

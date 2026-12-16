@@ -106,8 +106,12 @@ def fake_cloudflared(path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake cloudflared uses a POSIX shebang; argv logic is unit-tested")
-async def test_tunnel_manager_uses_current_port_and_parses_url(home, tmp_path):
+async def test_tunnel_manager_uses_current_port_and_parses_url(home, tmp_path, monkeypatch):
     fake = fake_cloudflared(tmp_path / "cloudflared")
+
+    async def reachable(host, **kw):
+        return True, "HTTP 404"
+    monkeypatch.setattr(tun, "wait_for_public_endpoint", reachable)
     rt, bm = await make_runtime(home, transport="streamable-http", addons=["cloudflare-tunnel"], cloudflared_path=str(fake), mcp_port=18123)
     try:
         await rt.tunnel.start(who="test")
@@ -142,9 +146,13 @@ async def test_tunnel_requires_http_transport(home, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake cloudflared uses a POSIX shebang; port/Origin logic is unit-tested")
-async def test_live_tunnel_target_uses_live_port_and_registers_origin(home, tmp_path):
+async def test_live_tunnel_target_uses_live_port_and_registers_origin(home, tmp_path, monkeypatch):
     """The opt-in live-view tunnel targets the live-view port, not the MCP port, and declares its browser Origin."""
     fake = fake_cloudflared(tmp_path / "cloudflared")
+
+    async def reachable(host, **kw):
+        return True, "HTTP 404"
+    monkeypatch.setattr(tun, "wait_for_public_endpoint", reachable)
     rt, bm = await make_runtime(home, transport="streamable-http", addons=["cloudflare-tunnel"],
                                 cloudflared_path=str(fake), mcp_port=18123, port=18765)
     try:
@@ -253,3 +261,213 @@ async def test_token_free_mcp_over_http(home, site):
     finally:
         proc.terminate()
         proc.wait(10)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake cloudflared uses a POSIX shebang")
+async def test_tunnel_retries_429_and_bad_hostname_then_verifies(home, tmp_path, monkeypatch):
+    """429/early exits and an NXDOMAIN assignment are retried; the URL is exposed only after verification."""
+    counter = tmp_path / "count"
+    fake = tmp_path / "cloudflared"
+    fake.write_text(f"""#!{sys.executable}
+import os, sys, time
+p = {str(counter)!r}
+n = int(open(p).read()) if os.path.exists(p) else 0
+n += 1
+open(p, "w").write(str(n))
+print("2026-12-15 INF Requesting new quick Tunnel on trycloudflare.com...", flush=True)
+if n == 1:
+    print("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed", flush=True)
+    sys.exit(1)
+if n == 2:
+    print("2026-12-15 INF |  https://bad-host-1234.trycloudflare.com  |", flush=True)
+    time.sleep(60)
+print("2026-12-15 INF |  https://good-host-4321.trycloudflare.com  |", flush=True)
+time.sleep(60)
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(tun, "TUNNEL_RETRY_DELAYS", (0.01,))
+    monkeypatch.setattr(tun, "TUNNEL_URL_TIMEOUT", 3.0)
+    monkeypatch.setattr(tun, "TUNNEL_TOTAL_TIMEOUT", 15.0)
+    seen = []
+
+    async def verify(host, **kw):
+        seen.append(host)
+        if host.startswith("bad-host"):
+            return False, f"DNS for {host} did not resolve yet"
+        return True, "HTTP 404"
+
+    monkeypatch.setattr(tun, "wait_for_public_endpoint", verify)
+    rt, bm = await make_runtime(home, transport="streamable-http", addons=["cloudflare-tunnel"],
+                                cloudflared_path=str(fake), tunnel_provider="cloudflared", mcp_port=18123)
+    try:
+        pub = await rt.tunnel.start(who="test")
+        assert pub["status"] == "starting" and pub["url"] is None
+        for _ in range(200):
+            if rt.tunnel.status in ("running", "error"):
+                break
+            await asyncio.sleep(0.05)
+        assert rt.tunnel.status == "running", rt.tunnel.error
+        assert rt.tunnel.url == "https://good-host-4321.trycloudflare.com"
+        assert rt.tunnel.public()["mcp_url"] == "https://good-host-4321.trycloudflare.com/mcp"
+        assert rt.tunnel.error is None
+        assert seen == ["bad-host-1234.trycloudflare.com", "good-host-4321.trycloudflare.com"]
+        assert counter.read_text() == "3"
+        assert any("429" in line for line in rt.tunnel.log)
+    finally:
+        await rt.tunnel.stop(who="test")
+        await bm.stop()
+    assert rt.tunnel.status == "stopped" and rt.tunnel.url is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fake cloudflared uses a POSIX shebang")
+async def test_tunnel_reports_actionable_error_after_retries(home, tmp_path, monkeypatch):
+    """If every attempt is rate-limited, keep the real cloudflared cause in the error and expose no URL."""
+    fake = tmp_path / "cloudflared"
+    fake.write_text(f"""#!{sys.executable}
+import sys
+print("2026-12-15 INF Requesting new quick Tunnel on trycloudflare.com...", flush=True)
+print("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed", flush=True)
+sys.exit(1)
+""")
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(tun, "TUNNEL_ATTEMPTS", 2)
+    monkeypatch.setattr(tun, "TUNNEL_RETRY_DELAYS", (0.01,))
+    monkeypatch.setattr(tun, "TUNNEL_URL_TIMEOUT", 3.0)
+    monkeypatch.setattr(tun, "TUNNEL_TOTAL_TIMEOUT", 10.0)
+    rt, bm = await make_runtime(home, transport="streamable-http", addons=["cloudflare-tunnel"],
+                                cloudflared_path=str(fake), tunnel_provider="cloudflared", mcp_port=18123)
+    try:
+        await rt.tunnel.start(who="test")
+        for _ in range(200):
+            if rt.tunnel.status in ("running", "error"):
+                break
+            await asyncio.sleep(0.05)
+        assert rt.tunnel.status == "error"
+        assert rt.tunnel.url is None and rt.tunnel.public()["mcp_url"] is None
+        assert "after 2 attempt(s)" in (rt.tunnel.error or "")
+        assert "429" in (rt.tunnel.error or "") and "Tunnelstore" in (rt.tunnel.error or "")
+        assert rt.tunnel.proc is None
+    finally:
+        await bm.stop()
+
+
+async def test_wait_for_public_endpoint_requires_dns_and_working_route(monkeypatch):
+    state = {"dns": 0, "http": 0}
+
+    def doh(host):
+        state["dns"] += 1
+        return [] if state["dns"] == 1 else ["104.16.230.132"]
+
+    def probe(host, ips, timeout=6.0):
+        state["http"] += 1
+        return 530 if state["http"] == 1 else 401
+
+    monkeypatch.setattr(tun, "_doh_lookup", doh)
+    monkeypatch.setattr(tun, "_probe_http", probe)
+    ok, detail = await tun.wait_for_public_endpoint("demo.trycloudflare.com", timeout=2.0, interval=0.01)
+    assert ok and detail == "HTTP 401"
+    assert state == {"dns": 3, "http": 2}
+
+    # NXDOMAIN until timeout is not reported as ready
+    monkeypatch.setattr(tun, "_doh_lookup", lambda host: [])
+    ok, detail = await tun.wait_for_public_endpoint("missing.trycloudflare.com", timeout=0.05, interval=0.01)
+    assert not ok and "did not resolve" in detail
+
+    # DNS present but Cloudflare edge still has no tunnel route (HTTP 530) is not ready
+    monkeypatch.setattr(tun, "_doh_lookup", lambda host: ["104.16.230.132"])
+    monkeypatch.setattr(tun, "_probe_http", lambda host, ips, timeout=6.0: 530)
+    ok, detail = await tun.wait_for_public_endpoint("stale.trycloudflare.com", timeout=0.05, interval=0.01)
+    assert not ok and "HTTP 530" in detail
+
+
+
+def test_settings_reject_unknown_tunnel_provider(home):
+    with pytest.raises(ValueError, match="tunnel_provider"):
+        Settings(home=home, tunnel_provider="ngrok")
+
+
+async def test_auto_tunnel_falls_back_to_localhost_run_and_accepts_its_host(home, tmp_path, monkeypatch):
+    """Cloudflare 429 -> localhost.run via ssh; the verified public Host is accepted only while running."""
+    fake_cf = tmp_path / "cloudflared"
+    fake_cf.write_text(f"""#!{sys.executable}
+import sys
+print("2026-12-15 INF Requesting new quick Tunnel on trycloudflare.com...", flush=True)
+print("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed", flush=True)
+sys.exit(1)
+""")
+    fake_cf.chmod(fake_cf.stat().st_mode | stat.S_IXUSR)
+    fake_ssh = tmp_path / "ssh"
+    fake_ssh.write_text(f"""#!{sys.executable}
+import sys, time
+print("** your connection id is test **", flush=True)
+print("abc123def456.app.lhr.life tunneled with tls termination, https://abc123def456.app.lhr.life", flush=True)
+time.sleep(60)
+""")
+    fake_ssh.chmod(fake_ssh.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("MBA_SSH", str(fake_ssh))
+    monkeypatch.setattr(tun, "AUTO_CLOUDFLARE_ATTEMPTS", 1)
+    monkeypatch.setattr(tun, "AUTO_CLOUDFLARE_BUDGET", 5.0)
+    monkeypatch.setattr(tun, "TUNNEL_URL_TIMEOUT", 3.0)
+    monkeypatch.setattr(tun, "LOCALHOST_RUN_ATTEMPTS", 1)
+    seen = []
+
+    async def verify(host, **kw):
+        seen.append(host)
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(tun, "wait_for_public_endpoint", verify)
+    rt, bm = await make_runtime(home, transport="streamable-http", addons=["cloudflare-tunnel"],
+                                cloudflared_path=str(fake_cf), tunnel_provider="auto", mcp_port=18123)
+    try:
+        await rt.tunnel.start(who="test")
+        for _ in range(200):
+            if rt.tunnel.status in ("running", "error"):
+                break
+            await asyncio.sleep(0.05)
+        assert rt.tunnel.status == "running", rt.tunnel.error
+        assert rt.tunnel.url == "https://abc123def456.app.lhr.life"
+        assert rt.tunnel.public()["provider"] == "localhost.run"
+        assert rt.tunnel.public()["mcp_url"] == "https://abc123def456.app.lhr.life/mcp"
+        assert seen == ["abc123def456.app.lhr.life"]
+        assert rt.tunnel.host_allowed("abc123def456.app.lhr.life")
+        assert not rt.tunnel.host_allowed("evil.example")
+    finally:
+        await rt.tunnel.stop(who="test")
+        await bm.stop()
+    assert rt.tunnel.status == "stopped" and rt.tunnel.url is None
+    assert not rt.tunnel.host_allowed("abc123def456.app.lhr.life")
+
+
+async def test_bearer_guard_uses_dynamic_tunnel_host_allowlist():
+    from mcp_browser_agent.mcp_http import BearerGuard
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    g = BearerGuard(app, None, 8766, open_access=lambda: True,
+                    host_allowed=lambda h: h == "abc.lhr.life")
+    sent = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": [(b"host", b"abc.lhr.life")],
+             "client": ("127.0.0.1", 1234)}
+    await g(scope, None, send)
+    assert sent[0]["status"] == 200
+    sent.clear()
+    scope["headers"] = [(b"host", b"evil.lhr.life")]
+    await g(scope, None, send)
+    assert sent[0]["status"] == 401
+
+
+def test_tunnel_provider_cli_and_config(tmp_path, monkeypatch):
+    from mcp_browser_agent.cli import build_parser, settings_from
+    for var in ("MBA_TUNNEL_PROVIDER", "MBA_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    base = ["serve", "--home", str(tmp_path)]
+    assert settings_from(build_parser().parse_args(base)).tunnel_provider == "auto"
+    s = settings_from(build_parser().parse_args(base + ["--tunnel-provider", "localhost.run"]))
+    assert s.tunnel_provider == "localhost.run"
+    assert Settings(home=str(tmp_path), tunnel_provider="cloudflared").tunnel_provider == "cloudflared"

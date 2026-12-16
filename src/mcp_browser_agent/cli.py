@@ -84,7 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--search-fallback-engine", help="engine to retry after a human check (default: duckduckgo)")
     s.add_argument("--addon", action="append", dest="addons", help="install an add-on for this run (repeatable): external-access, full-control, cloudflare-tunnel")
     s.add_argument("--tunnel", dest="tunnel", action="store_const", const=True, default=None,
-                   help="publish the MCP endpoint through a Cloudflare quick tunnel (implies streamable-http + the cloudflare-tunnel add-on)")
+                   help="publish the MCP endpoint through a public tunnel (implies streamable-http + the cloudflare-tunnel add-on)")
     s.add_argument("--tunnel-live", dest="tunnel_live", action="store_const", const=True, default=None,
                    help="ALSO publish the authenticated live view (separate tunnel; still requires the live-view sign-in)")
     s.add_argument("--allow-open-shared-mcp", dest="allow_open_shared_mcp", action="store_const", const=True, default=None,
@@ -94,6 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "their forwarded Host. Bearer token and the Origin rejection stay on")
     s.add_argument("--persist-token", dest="persist_token", action="store_const", const=True, default=None,
                    help="keep one stable live-view token across restarts (<home>/token)")
+    s.add_argument("--tunnel-provider", choices=["auto", "cloudflared", "localhost.run"],
+                   help="public tunnel provider (default: auto = cloudflared, falling back to localhost.run via ssh)")
     t = sub.add_parser("tools", help="list tools"); add_common(t)
     pl = sub.add_parser("plugins", help="list / approve / revoke user plugins"); add_common(pl)
     pl.add_argument("action", choices=["list", "approve", "revoke"]); pl.add_argument("file", nargs="?")
@@ -105,6 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     tn = sub.add_parser("tunnel", help="standalone Cloudflare quick tunnel for the MCP port, or --live for the live-view port"); add_common(tn)
     tn.add_argument("--mcp-port", type=int); tn.add_argument("--port", type=int); tn.add_argument("--print-command", action="store_true", help="only print the command")
     tn.add_argument("--live", action="store_true", help="publish the live view port instead of the MCP port")
+    tn.add_argument("--tunnel-provider", choices=["auto", "cloudflared", "localhost.run"],
+                    help="public tunnel provider (default: auto = cloudflared, falling back to localhost.run via ssh)")
     d = sub.add_parser("docs", help="write docs/TOOLS.md from the registry"); add_common(d)
     d.add_argument("--out", default="docs/TOOLS.md")
     u = sub.add_parser("update", help="check GitHub for a newer version and optionally install it")
@@ -120,7 +124,7 @@ def settings_from(args):
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
                                                "use_existing_context", "tor", "tor_port",
                                                "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "allow_remote_mcp",
-                                               "persist_token")}
+                                               "persist_token", "tunnel_provider")}
     if getattr(args, "tor_port", None) is not None:
         cli["tor"] = True
     if getattr(args, "trusted", False):
@@ -207,17 +211,19 @@ def choose_browser(settings) -> None:
 
 
 async def start_tunnel(rt, target: str = "mcp") -> None:
-    """Start a quick tunnel and print its public URL as soon as cloudflared reports it."""
+    """Start a quick tunnel and print its verified public URL once it serves publicly."""
     label = "live view" if target == "live" else "MCP endpoint"
     try:
-        log(f"  Starting Cloudflare tunnel for the {label} (downloads cloudflared on first use) ...")
+        log(f"  Starting public tunnel for the {label} (verifying public DNS/HTTPS; retries 429/bad hostnames; provider={rt.settings.tunnel_provider}) ...")
         await rt.tunnel.start(who="cli", target=target)
         t = rt.tunnel.get(target)
-        for _ in range(120):
+        # cloudflared may hit 429 and retry, and a new trycloudflare.com name can take a couple of minutes to resolve;
+        # auto mode then falls back to localhost.run within the overall ~240 s budget.
+        for _ in range(620):
             await asyncio.sleep(0.5)
-            if t.url or t.status == "error":
+            if t.status in ("running", "error"):
                 break
-        if t.url:
+        if t.url and t.status == "running":
             if target == "live":
                 log(f"\n  PUBLIC LIVE VIEW:  {t.url}/  (sign-in with the live-view token/password is still required)")
                 if rt.settings.transport == "streamable-http" and rt.settings.port == rt.settings.mcp_port:

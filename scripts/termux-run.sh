@@ -197,8 +197,10 @@ cleanup() {
   trap - EXIT INT TERM
   [ -n "$URL_PID" ] && kill "$URL_PID" 2>/dev/null
   if [ -n "$AGENT_PID" ] && kill -0 "$AGENT_PID" 2>/dev/null; then
-    kill -TERM "$AGENT_PID" 2>/dev/null
-    for _ in $(seq 1 20); do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.25; done
+    # SIGINT lets asyncio run the agent's shutdown path (stop tunnel/browser,
+    # write server_stopped) instead of dying abruptly on SIGTERM.
+    kill -INT "$AGENT_PID" 2>/dev/null || kill -TERM "$AGENT_PID" 2>/dev/null
+    for _ in $(seq 1 40); do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.25; done
     kill -KILL "$AGENT_PID" 2>/dev/null
   fi
   [ -n "$AGENT_PID" ] && wait "$AGENT_PID" 2>/dev/null
@@ -269,7 +271,6 @@ if [ "$START_BROWSER" = 1 ]; then
     --window-size=1280,800
     --disable-blink-features=AutomationControlled
     --user-data-dir="$PROFILE"
-    about:blank
   )
   # The process UA must not say HeadlessChrome. Derive it from the actual binary and let the
   # agent adopt this context (--use-existing-context) so cookies/clearance persist in PROFILE.
@@ -294,6 +295,9 @@ if [ "$START_BROWSER" = 1 ]; then
     )
     export MBA_TOR_CDP=1
   fi
+  # Keep the initial URL LAST: Chromium stops treating later words as switches after
+  # a positional URL, which previously made --proxy-server/--user-agent ineffective.
+  CHROME_FLAGS+=(about:blank)
 
   # A file is not enough: it can exist a moment before the HTTP endpoint answers,
   # and connect_over_cdp() first fetches /json/version. Require a real response.
@@ -317,8 +321,48 @@ PY
     return 1
   }
 
+  # Android 10's seccomp policy traps pidfd_open (arm64 syscall 434) with
+  # SIGSYS, killing Chromium when it starts helper processes. Load our small
+  # shim only into Chromium's environment so pidfd_open returns ENOSYS and
+  # Chromium falls back to its older process tracking. The .so must live in
+  # an Android-accessible path (not a proot /tmp or /storage path).
+  SHIM="${MBA_PIDFD_SHIM:-}"
+  [ "$SHIM" = "0" ] && SHIM=""
+  if [ -n "$SHIM" ] && [ ! -f "$SHIM" ]; then
+    warn "MBA_PIDFD_SHIM not found: $SHIM"
+    SHIM=""
+  fi
+  AUTO_SHIM=0
+  if [ -z "$SHIM" ] && [ "${MBA_PIDFD_SHIM:-}" != "0" ]; then
+    case "${PREFIX:-}" in *com.termux*) AUTO_SHIM=1 ;; esac
+    [ "$(uname -o 2>/dev/null)" = "Android" ] && AUTO_SHIM=1
+  fi
+  if [ "$AUTO_SHIM" = 1 ]; then
+    for candidate in "${PREFIX:-/data/data/com.termux/files/usr}/lib/mcp-browser-agent/libpidfdshim.so" "$MBA_HOME/libpidfdshim.so"; do
+      if [ -f "$candidate" ]; then SHIM="$candidate"; break; fi
+    done
+  fi
+  if [ "$AUTO_SHIM" = 1 ] && [ -z "$SHIM" ] && [ -f "$REPO_DIR/scripts/pidfd_shim.c" ]; then
+    SHIM_CC=$(command -v cc 2>/dev/null || command -v clang 2>/dev/null || true)
+    if [ -n "$SHIM_CC" ]; then
+      mkdir -p "$MBA_HOME" 2>/dev/null || true
+      if "$SHIM_CC" -shared -fPIC -O2 -o "$MBA_HOME/libpidfdshim.so.tmp" "$REPO_DIR/scripts/pidfd_shim.c" 2>/dev/null \
+         && mv -f "$MBA_HOME/libpidfdshim.so.tmp" "$MBA_HOME/libpidfdshim.so"; then
+        SHIM="$MBA_HOME/libpidfdshim.so"
+        log "Built Chromium syscall shim: $SHIM"
+      else
+        rm -f "$MBA_HOME/libpidfdshim.so.tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+  [ -n "$SHIM" ] && log "Chromium syscall shim: $SHIM"
+
   log "Starting Chromium ..."
-  "$CHROME_BIN" "${CHROME_FLAGS[@]}" >"$CHROME_LOG" 2>&1 &
+  if [ -n "$SHIM" ]; then
+    LD_PRELOAD="$SHIM${LD_PRELOAD:+:$LD_PRELOAD}" "$CHROME_BIN" "${CHROME_FLAGS[@]}" >"$CHROME_LOG" 2>&1 &
+  else
+    "$CHROME_BIN" "${CHROME_FLAGS[@]}" >"$CHROME_LOG" 2>&1 &
+  fi
   CHROME_PID=$!
   CDP_PORT=""
   for _ in $(seq 1 120); do
@@ -404,7 +448,11 @@ if [ -n "$CHROME_PID" ]; then
   # spin forever on the zombie). Then the trap stops the survivor.
   wait -n "$AGENT_PID" "$CHROME_PID" 2>/dev/null
   if kill -0 "$AGENT_PID" 2>/dev/null; then
-    log "Chromium stopped; stopping the agent."
+    log "Chromium stopped unexpectedly; stopping the agent."
+    if [ -f "$CHROME_LOG" ]; then
+      warn "Last Chromium log lines ($CHROME_LOG):"
+      tail -n 8 "$CHROME_LOG" >&2 2>/dev/null || true
+    fi
   else
     log "Agent stopped; stopping Chromium."
   fi

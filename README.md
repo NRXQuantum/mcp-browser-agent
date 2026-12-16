@@ -87,7 +87,7 @@ See [docs/TERMUX.md](docs/TERMUX.md).
 |---|---|
 | Linux | **CI matrix** on `ubuntu-latest` (Python 3.10/3.12/3.13); the same code path was also exercised on Termux/Android |
 | macOS / Windows | **CI matrix** on `macos-latest` and `windows-latest` (Python 3.10/3.12/3.13); not run by hand in this audit. Windows: use PowerShell; `chmod` hardening of files is best-effort |
-| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full 111-test suite plus a real Cloudflare tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
+| Termux (Android) | **Verified on-device** (aarch64, Python 3.14, native Chromium) — full test suite plus a real public tunnel; see [docs/TERMUX.md](docs/TERMUX.md) and [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | VPS / cloud | Works; keep the live view on loopback and use an SSH tunnel (below), or deliberately publish the authenticated live view with the opt-in tunnel |
 
 ## Run
@@ -205,7 +205,9 @@ Add `--tor-port 9150` if Tor is on that port, and remove `--ephemeral` only if t
 
 What this one command enables:
 - `--transport streamable-http --mcp-port 8766 --tunnel`: starts an HTTP MCP endpoint and prints a temporary public
-  `https://<random>.trycloudflare.com/mcp` URL (the live view stays local on `8765`; `--tunnel` publishes `/mcp` only).
+  `.../mcp` URL only after its hostname resolves and the public HTTPS edge answers (the live view stays local on
+  `8765`; `--tunnel` publishes `/mcp` only). `auto` (the default) tries a Cloudflare quick tunnel first and falls back
+  to `localhost.run` over SSH if Cloudflare is rate-limited or assigns a hostname that does not resolve.
 - `--addon external-access`: that `/mcp` URL needs **no bearer token** (the live view still requires its own sign-in).
 - `--trusted`: starts in **FULL CONTROL** (no per-action approval; URL/SSRF guards, audit and STOP still active).
 - `--tor`: routes Chromium through Tor (fail-closed).
@@ -213,8 +215,9 @@ What this one command enables:
 
 **Warning: anyone with the printed URL can drive the browser while this runs.** Use only a temporary test fixture or
 dedicated test account, never your real logins; keep the two ports separate (`--port` and `--mcp-port` different) and
-do not add `--tunnel-live`; stop the process (`Ctrl+C`) right after testing. `cloudflared`/Tor must be available
-first. If you paste the command into another assistant, give it the exact command plus the repository README link so
+do not add `--tunnel-live`; stop the process (`Ctrl+C`) right after testing. Tor must be running; `cloudflared` is
+optional because `localhost.run` (SSH) is the automatic fallback. A `*.lhr.life` fallback URL rotates periodically, so
+reconnect with the freshly printed URL if it stops working. If you paste the command into another assistant, give it the exact command plus the repository README link so
 no flags are paraphrased or dropped.
 
 ### Configuration file, environment and flags
@@ -296,7 +299,8 @@ On Termux, the combined launcher accepts the same serve flags:
 mcp-browser-agent-termux --tunnel                    # public MCP URL
 mcp-browser-agent-termux --tunnel --tunnel-live      # public MCP + authenticated live view
 ```
-The launcher prints the **Public MCP URL** and **Public Live View** (when that tunnel is running) as soon as cloudflared reports them.
+The launcher prints the **Public MCP URL** and **Public Live View** (when that tunnel is running) only after the public
+hostname resolves and the HTTPS edge answers for it. A URL shown earlier could be dead (Cloudflare 429/NXDOMAIN).
 
 #### External Access — token-free MCP
 The streamable-HTTP MCP endpoint normally requires `Authorization: Bearer <token>`. With `external-access` installed the URL alone is enough, which is what hosted connectors need. The endpoint still binds loopback and keeps the Host allow-list, rejects browser requests that carry an `Origin` header, applies a global rate limit, and the live view keeps its own sign-in; SAFE approvals are unchanged.
@@ -310,9 +314,13 @@ mcp-browser-agent serve --transport streamable-http --mcp-port 8766
 #### Full Control — runtime mode switch
 The add-on enables the **SAFE → FULL CONTROL** switch in the authenticated live view/API. The switch still requires typing `ENABLE FULL CONTROL` and choosing a scope. Uninstalling `full-control` immediately returns the server to SAFE. Starting with `--trusted` is the separate CLI opt-in and does not require the add-on. FULL CONTROL removes per-action prompts but keeps the URL/SSRF guards, audit log, STOP switch, authentication and sandbox; there is no agent tool that can change modes.
 
-#### Cloudflare Tunnel — one-click public HTTPS URL
-The tunnel is always derived from the **current** configured port and adds the Host header both servers require:
-`cloudflared tunnel --url http://127.0.0.1:<port> --http-host-header localhost:<port> --no-autoupdate`.
+#### Public tunnel — one-click HTTPS URL (Cloudflare or localhost.run)
+The tunnel is always derived from the **current** configured port. Cloudflare quick tunnels add the local Host header
+both servers require: `cloudflared tunnel --url http://127.0.0.1:<port> --http-host-header localhost:<port> --no-autoupdate`.
+With `tunnel_provider: auto` (default) Cloudflare is tried first; if it returns 429, exits before printing a URL, or
+keeps assigning an NXDOMAIN hostname, the manager retries and then falls back to an SSH reverse tunnel via
+`localhost.run` (`ssh -R 80:127.0.0.1:<port> nokey@localhost.run`). Force one with
+`--tunnel-provider cloudflared` or `--tunnel-provider localhost.run`.
 ```bash
 mcp-browser-agent addon install cloudflare-tunnel
 mcp-browser-agent serve --transport streamable-http --mcp-port 8766 --tunnel   # MCP only
@@ -320,11 +328,12 @@ mcp-browser-agent tunnel                                                       #
 mcp-browser-agent tunnel --live                                                # separate live-view tunnel
 mcp-browser-agent tunnel --port 9124 --live --print-command                    # inspect the exact argv
 ```
-The public MCP URL is `https://<random>.trycloudflare.com/mcp`; it still uses the bearer token unless `external-access` is also installed. `--tunnel` implies `--transport streamable-http` and the `cloudflare-tunnel` add-on. With the default **two different ports** the MCP tunnel serves **only** `/mcp` (so `/` on that hostname is 404 by design). If you gave the live view and MCP the **same port** (see “One port for both services”), a single tunnel covers both: the MCP URL is `<tunnel>/mcp` and the live view is `<tunnel>/` (same for the live-view tunnel).
+The public MCP URL is `https://<random>.trycloudflare.com/mcp` (or `https://<random>.app.lhr.life/mcp` on the
+fallback); it still uses the bearer token unless `external-access` is also installed. `--tunnel` implies `--transport streamable-http` and the `cloudflare-tunnel` add-on. With the default **two different ports** the MCP tunnel serves **only** `/mcp` (so `/` on that hostname is 404 by design). If you gave the live view and MCP the **same port** (see “One port for both services”), a single tunnel covers both: the MCP URL is `<tunnel>/mcp` and the live view is `<tunnel>/` (same for the live-view tunnel).
 
 Publishing the authenticated live view is a separate, explicit opt-in (`--tunnel-live`, `tunnel --live`, or **Add-ons → Publish live view**). It starts a second tunnel to the live-view port. Sign-in, Host/Origin checks, rate limiting and CSP stay enforced; the tunnel's own Origin is accepted only while it runs. Prefer an SSH tunnel where possible. A TLS live-view bind is refused with a clear error; use SSH there.
 
-If `cloudflared` is missing, the manager downloads the official unmodified binary into `<home>/bin` (Termux tries `pkg install cloudflared` first). Set `cloudflared_path` or `MBA_CLOUDFLARED` to use your own. Download and startup failures are shown in the CLI and the Add-ons panel. Quick-tunnel hostnames are ephemeral; named tunnels and Cloudflare Access are not automated.
+If `cloudflared` is missing, the manager downloads the official unmodified binary into `<home>/bin` (Termux tries `pkg install cloudflared` first). Set `cloudflared_path` or `MBA_CLOUDFLARED` to use your own. Download and startup failures are shown in the CLI and the Add-ons panel. The URL is never exposed before public DNS + HTTPS verification succeeds; HTTP 530 and NXDOMAIN are treated as "not ready yet", not as success. Quick-tunnel and localhost.run hostnames are ephemeral (the SSH fallback rotates), and named tunnels/Cloudflare Access are not automated.
 
 Add-on configuration:
 ```yaml
@@ -332,6 +341,7 @@ addons: [external-access, cloudflare-tunnel]
 tunnel: true          # start the MCP tunnel with serve
 tunnel_live: false    # also publish the live view (explicit opt-in)
 cloudflared_path: null
+tunnel_provider: auto   # auto | cloudflared | localhost.run
 ```
 ```bash
 MBA_ADDONS=external-access,cloudflare-tunnel MBA_TUNNEL=1 mcp-browser-agent serve ...

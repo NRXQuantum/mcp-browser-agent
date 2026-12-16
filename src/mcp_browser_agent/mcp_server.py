@@ -33,7 +33,14 @@ class McpBridge:
         # the bearer token and rejects every browser Origin, so hand that check to the guard instead of 421-ing.
         # Guarded by inspect so older mcp releases (which lack the layer/kwarg) keep working unchanged.
         kwargs: dict = {"instructions": INSTRUCTIONS, "host": host, "port": port}
-        if (allow_remote_mcp and TransportSecuritySettings is not None
+        # Plain JSON responses (still valid MCP Streamable HTTP) avoid SSE streams: Cloudflare Quick
+        # Tunnels do not support Server-Sent Events, and JSON works with every MCP HTTP client.
+        if "json_response" in inspect.signature(FastMCP.__init__).parameters:
+            kwargs["json_response"] = True
+        # Our own BearerGuard/web Guard enforce the Host allow-list (loopback + --allowed-host +
+        # currently verified public tunnel host). Disable FastMCP's stricter static check so an
+        # SSH-based tunnel (localhost.run) that preserves the public Host header works.
+        if (TransportSecuritySettings is not None
                 and "transport_security" in inspect.signature(FastMCP.__init__).parameters):
             kwargs["transport_security"] = TransportSecuritySettings(enable_dns_rebinding_protection=False)
         self.mcp = FastMCP("mcp-browser-agent", **kwargs)

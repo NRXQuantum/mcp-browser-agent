@@ -320,6 +320,24 @@ ok "Python environment is ready"
 apt-get clean >/dev/null 2>&1 || true
 python -m pip cache purge >/dev/null 2>&1 || true
 
+# ---------------------------------------------------------------- Android Chromium syscall shim
+# Android 10's seccomp filter kills Chromium with SIGSYS when newer Chromium
+# calls pidfd_open (syscall 434). Build a tiny LD_PRELOAD shim in an Android-
+# accessible path; the Termux launcher adds it only to Chromium's environment.
+PIDFD_SHIM="$PREFIX/lib/mcp-browser-agent/libpidfdshim.so"
+SHIM_SRC="$DEST/scripts/pidfd_shim.c"
+if [ -f "$SHIM_SRC" ]; then
+  SHIM_CC=$(command -v cc 2>/dev/null || command -v clang 2>/dev/null || true)
+  mkdir -p "$(dirname "$PIDFD_SHIM")" 2>/dev/null || true
+  if [ -n "$SHIM_CC" ] && "$SHIM_CC" -shared -fPIC -O2 -o "$PIDFD_SHIM.tmp" "$SHIM_SRC" 2>/dev/null; then
+    mv -f "$PIDFD_SHIM.tmp" "$PIDFD_SHIM" && chmod 755 "$PIDFD_SHIM"
+    ok "Chromium syscall shim: $PIDFD_SHIM"
+  else
+    rm -f "$PIDFD_SHIM.tmp" 2>/dev/null || true
+    warn "Could not build the Chromium pidfd shim (Android 10 may crash Chromium with SIGSYS)."
+  fi
+fi
+
 # ---------------------------------------------------------------- env + launcher
 ENVFILE="$HOME/.bashrc"
 BEGIN="# >>> mcp-browser-agent (termux) >>>"

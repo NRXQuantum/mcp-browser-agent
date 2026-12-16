@@ -270,6 +270,11 @@ raise SystemExit(1)
     assert "--disable-quic" in args
     assert "--dns-prefetch-disable" in args
     assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    # Chromium stops parsing switches after the first positional URL: about:blank must be last,
+    # otherwise --proxy-server/--user-agent are silently ignored (a Tor leak).
+    lines = args.splitlines()
+    assert lines[-1] == "about:blank"
+    assert lines.index("--proxy-server=socks5://127.0.0.1:9150") < len(lines) - 1
 
 
 def test_termux_launcher_reads_tor_from_config(tmp_path):
@@ -308,3 +313,65 @@ raise SystemExit(1)
     args = chrome_args.read_text("utf-8")
     assert "--proxy-server=socks5://127.0.0.1:9150" in args
     assert "--proxy-bypass-list=<-loopback>" in args
+
+
+def test_pidfd_shim_source_compiles_with_cc(tmp_path):
+    """The Android pidfd_open shim source stays compilable for the supported host ABIs."""
+    import platform
+    import shutil
+    cc = shutil.which("cc") or shutil.which("clang")
+    if not cc:
+        pytest.skip("no C compiler available")
+    if platform.machine().lower() not in ("x86_64", "amd64", "aarch64", "arm64"):
+        pytest.skip("test compiler check only covers x86_64/aarch64 hosts")
+    src = ROOT / "scripts" / "pidfd_shim.c"
+    out = tmp_path / "libpidfdshim.so"
+    proc = subprocess.run([cc, "-shared", "-fPIC", "-O2", "-o", str(out), str(src)],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_bytes()[:4] == b"\x7fELF"
+
+
+def test_termux_launcher_preloads_pidfd_shim_into_chromium(tmp_path):
+    """The launcher must pass the Android shim in Chromium's LD_PRELOAD, not the agent's environment."""
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "termux-run.sh", scripts / "termux-run.sh")
+    agent = repo / ".venv" / "bin" / "mcp-browser-agent"
+    agent.parent.mkdir(parents=True)
+    _write_exe(agent, "#!/usr/bin/env bash\nexit 0\n")
+    import shutil as _shutil
+    cc = _shutil.which("cc") or _shutil.which("clang")
+    if not cc:
+        pytest.skip("no C compiler available")
+    shim = tmp_path / "libpidfdshim.so"
+    build = subprocess.run([cc, "-shared", "-fPIC", "-O2", "-o", str(shim),
+                            str(ROOT / "scripts" / "pidfd_shim.c")], capture_output=True, text=True, timeout=60)
+    assert build.returncode == 0, build.stderr
+    env_file = tmp_path / "chrome.env"
+    chrome = _write_exe(tmp_path / "fake-chromium", f"""#!{sys.executable}
+import os, sys
+if "--version" in sys.argv[1:]:
+    print("Chromium 123.0.0.0")
+    raise SystemExit(0)
+with open({str(env_file)!r}, "w", encoding="utf-8") as fh:
+    fh.write(os.environ.get("LD_PRELOAD", ""))
+raise SystemExit(1)
+""")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "MBA_HOME": str(tmp_path / "data"),
+        "MBA_CHROMIUM_BIN": str(chrome),
+        "MBA_PIDFD_SHIM": str(shim),
+        "PLAYWRIGHT_NODEJS_PATH": "/bin/true",
+    }
+    proc = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--no-open"],
+        env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc.returncode != 0
+    preload = env_file.read_text("utf-8").split(":")
+    assert str(shim) in preload
+    assert "Chromium syscall shim" in proc.stderr

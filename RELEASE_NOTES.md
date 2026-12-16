@@ -1,3 +1,33 @@
+# v0.4.4
+
+Reliable public MCP URLs, a Tor leak fix, and Android 10 Chromium stability.
+
+- Public tunnels (`--tunnel`, live view, Add-ons panel) now expose a URL only after the hostname resolves via DoH
+  and the public HTTPS edge answers for it. NXDOMAIN, HTTP 530, early exits and Cloudflare 429 are retried with a new
+  quick tunnel; the final error keeps the last real cloudflared/SSH cause.
+- New `tunnel_provider` (`auto` default; `cloudflared`; `localhost.run`) and `--tunnel-provider` (on `serve` and the
+  standalone `tunnel` command). `auto` falls back to an SSH reverse tunnel via `localhost.run` when Cloudflare is
+  rate-limited or assigns a non-resolving hostname. Cloudflared still forwards
+  `--http-host-header localhost:<port>`; the fallback preserves the public Host, which is accepted only while that
+  verified tunnel is running.
+- The streamable-HTTP MCP endpoint now answers with plain JSON instead of an SSE stream. Cloudflare Quick Tunnels do
+  not buffer SSE, and every MCP HTTP client accepts JSON responses.
+- Fixed `421 Invalid Host header` from the MCP transport for SSH tunnels: our own BearerGuard/web Guard now enforce
+  the Host allow-list (loopback, `--allowed-host`, and the current verified tunnel hostname), and FastMCP's static
+  DNS-rebinding check is disabled so it cannot reject a legitimate verified tunnel.
+- **Tor leak fixed:** top-level navigations in Tor/proxy mode no longer use `route.fetch()` (Playwright's request
+  stack, which does not inherit a Chromium command-line proxy when attached over CDP). They stay as native Chromium
+  navigations, so `--tor` traffic (including the Termux launcher + CDP path) really goes through SOCKS5.
+- Fixed the Termux launcher placing `about:blank` before `--proxy-server`/`--user-agent`: Chromium ignores switches
+  after the first positional URL, so Tor proxy flags and the UA override were silently ineffective.
+- Android 10 seccomp fix: `scripts/pidfd_shim.c` answers `ENOSYS` for `pidfd_open` (arm64 syscall 434) so newer
+  Chromium no longer dies with `SIGSYS`. The installer builds it into `$PREFIX/lib/mcp-browser-agent/`, the launcher
+  preloads it only into Chromium, and `MBA_PIDFD_SHIM=0` disables it. The launcher also stops the agent with `SIGINT`
+  first (graceful tunnel/browser shutdown) and prints the last Chromium log lines on an unexpected exit.
+- Verified end-to-end on Termux/Android: combined preset (`--ephemeral --tor --trusted --addon external-access
+  --tunnel`) over a real public URL, MCP `initialize`/`list_tools`/`get_status`, and `navigate` reporting
+  `"IsTor": true`.
+
 # v0.4.3
 
 `--tor` routes the browser through Tor, with the existing `proxy:` setting untouched.

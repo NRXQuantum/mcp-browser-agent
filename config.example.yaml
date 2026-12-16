@@ -46,7 +46,8 @@ max_upload_mb: 25        # per-file limit for files the human adds in the live v
 uploads_quota_mb: 200    # total uploads folder size; old files must be deleted in the Files tab
 # Add-ons are separate, human-installed capability switches (see docs/ADDONS.md):
 addons: []               # e.g. [external-access, full-control, cloudflare-tunnel]
-tunnel: false            # start the MCP Cloudflare quick tunnel with the server (needs cloudflare-tunnel)
+tunnel: false            # start the MCP public tunnel with the server (needs cloudflare-tunnel)
 tunnel_live: false       # ALSO publish the authenticated live view through a second tunnel (explicit opt-in)
 # cloudflared_path: /usr/bin/cloudflared   # custom binary (or env MBA_CLOUDFLARED)
+# tunnel_provider: auto   # auto | cloudflared | localhost.run (auto falls back to SSH/localhost.run)
 # Secrets: never put token/password here. Use env MBA_TOKEN / MBA_PASSWORD.

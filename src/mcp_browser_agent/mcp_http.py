@@ -29,8 +29,9 @@ _LOOPBACK = {"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"}
 
 class BearerGuard:
     def __init__(self, app, auth, port: int, open_access=lambda: False, extra_hosts=(), per_min: int = 600,
-                 loopback_only: bool = False, trust_proxy_host: bool = False):
+                 loopback_only: bool = False, trust_proxy_host: bool = False, host_allowed=None):
         self.app, self.auth, self.open_access = app, auth, open_access
+        self.host_allowed = host_allowed
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"} | {h.lower() for h in extra_hosts}
         self.limiter = RateLimiter(per_min)
         self.loopback_only = loopback_only
@@ -44,7 +45,9 @@ class BearerGuard:
             # trust_proxy_host (allow_remote_mcp): a reverse proxy forwards its public Host. The Host allow-list
             # cannot know that name in advance, so accept it; Origin rejection still stops browser/DNS-rebinding
             # requests and the bearer token is still required unless external-access opened the endpoint.
-            host_ok = self.trust_proxy_host or h.get("host", "").lower() in self.hosts
+            host = h.get("host", "").lower()
+            host_ok = (self.trust_proxy_host or host in self.hosts
+                       or bool(self.host_allowed and self.host_allowed(host)))
             ok = host_ok and "origin" not in h
             if ok and self.loopback_only:
                 # Shared port: the live view may bind 0.0.0.0, but MCP stays local (tunnels arrive from 127.0.0.1).
@@ -69,7 +72,8 @@ def shared_endpoint(bridge, auth, settings, rt=None, loopback_only: bool = False
     open_access = (lambda: rt.addons.installed("external-access")) if rt is not None else (lambda: False)
     guarded = BearerGuard(endpoint, auth, settings.mcp_port, open_access, settings.allowed_hosts,
                           settings.rate_limit_per_min, loopback_only=loopback_only,
-                          trust_proxy_host=settings.allow_remote_mcp)
+                          trust_proxy_host=settings.allow_remote_mcp,
+                          host_allowed=(rt.tunnel.host_allowed if rt is not None else None))
     return guarded, bridge.mcp.session_manager.run
 
 
@@ -77,6 +81,7 @@ async def run_http(bridge, auth, settings, rt=None) -> None:
     app = bridge.mcp.streamable_http_app()
     open_access = (lambda: rt.addons.installed("external-access")) if rt is not None else (lambda: False)
     guarded = BearerGuard(app, auth, settings.mcp_port, open_access, settings.allowed_hosts,
-                          settings.rate_limit_per_min, trust_proxy_host=settings.allow_remote_mcp)
+                          settings.rate_limit_per_min, trust_proxy_host=settings.allow_remote_mcp,
+                          host_allowed=(rt.tunnel.host_allowed if rt is not None else None))
     cfg = uvicorn.Config(guarded, host="127.0.0.1", port=settings.mcp_port, log_level="warning", server_header=False)
     await uvicorn.Server(cfg).serve()

@@ -124,7 +124,8 @@ class Guard:
         hdr = {k.decode().lower(): v.decode("latin1") for k, v in scope["headers"]}
         ip = (scope.get("client") or ("?", 0))[0]
         reason = None
-        if hdr.get("host", "").lower() not in self.hosts:
+        host = hdr.get("host", "").lower()
+        if host not in self.hosts and not self.rt.tunnel.host_allowed(host):
             reason = "bad host"
         elif scope["type"] == "websocket" and not self.allowed_origin(hdr.get("origin")):
             reason = "bad origin"

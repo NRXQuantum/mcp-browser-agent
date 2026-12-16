@@ -76,6 +76,7 @@ class Settings:
     allow_remote_mcp: bool = False       # shared port behind a reverse proxy (Render/Fly/nginx): accept /mcp from
                                          # non-loopback peers and their forwarded Host; bearer + Origin rules stay on
     cloudflared_path: str | None = None  # custom cloudflared binary
+    tunnel_provider: str = "auto"        # auto | cloudflared | localhost.run (auto tries cloudflared, falls back to localhost.run)
     persist_token: bool = False          # keep one stable live-view token across restarts (stored 0600 in <home>/token)
     # --- tools / plugins / downloads -----------------------------------------------------
     enabled_tools: list[str] = field(default_factory=list)  # tool names or group names
@@ -100,6 +101,8 @@ class Settings:
             raise ValueError("mode must be 'safe' or 'trusted'")
         if self.transport not in ("stdio", "streamable-http"):
             raise ValueError("transport must be stdio or streamable-http")
+        if self.tunnel_provider not in ("auto", "cloudflared", "localhost.run"):
+            raise ValueError("tunnel_provider must be auto, cloudflared or localhost.run")
         if self.tor:
             if not 1 <= int(self.tor_port) <= 65535:
                 raise ValueError("tor_port must be between 1 and 65535")

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-browser-agent"
-version = "0.4.3"
+version = "0.4.4"
 description = "Security-first MCP server that lets an AI agent control a sandboxed browser, with an authenticated live view and human takeover."
 readme = "README.md"
 license = { text = "MIT" }

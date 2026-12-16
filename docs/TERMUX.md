@@ -39,7 +39,9 @@ curl -fsSL https://raw.githubusercontent.com/NRXQuantum/mcp-browser-agent/main/i
 
 On Termux the installer forwards these flags to `mcp-browser-agent-termux`;
 the launcher prints the **Public MCP URL** and, when running, the **Public Live
-View** URL once cloudflared reports them.
+View** URL only after the hostname resolves and the public HTTPS edge answers.
+The default `auto` provider retries Cloudflare rate limits/bad hostnames and
+falls back to `localhost.run` over SSH (`pkg install openssh`).
 
 If you already have a copy of this repository, use the local installer
 instead (no download):
@@ -207,6 +209,7 @@ port and Host header automatically:
 ```bash
 mcp-browser-agent-termux --tunnel
 # prints e.g.  Public MCP URL: https://<random>.trycloudflare.com/mcp
+# or the fallback: https://<random>.app.lhr.life/mcp (rotates periodically)
 ```
 
 Send `Authorization: Bearer <token>` on `/mcp`. The token is the one in the
@@ -245,9 +248,18 @@ chmod +x ~/.termux/boot/start-mcp-browser-agent
   `~/.local/share/mcp-browser-agent/chromium.log`.
 * **No public tunnel URL** — make sure the tunnel add-on is installed
   (`mcp-browser-agent addon install cloudflare-tunnel`) and start with
-  `--tunnel` (or `--tunnel --tunnel-live`). The launcher now forwards the
+  `--tunnel` (or `--tunnel --tunnel-live`). The launcher forwards the
   installer's `--addons`/`--tunnel` flags; if cloudflared is missing it is
-  installed automatically, and download/startup errors are printed.
+  installed automatically. The URL appears only after public DNS/HTTPS
+  verification. Cloudflare 429/NXDOMAIN is retried, then `localhost.run` is
+  tried (install `openssh`); force one with `--tunnel-provider`. Startup errors
+  are printed with the last cloudflared/SSH cause.
+* **Chromium dies with `SIGSYS` / syscall 434 on Android 10** — the installer
+  builds `scripts/pidfd_shim.c` into
+  `$PREFIX/lib/mcp-browser-agent/libpidfdshim.so`; the launcher preloads it only
+  into Chromium (override with `MBA_PIDFD_SHIM`, disable with
+  `MBA_PIDFD_SHIM=0`). If the build failed, install `clang` and re-run the
+  installer.
 * **Google shows "unusual traffic" / a reCAPTCHA** — this is Google's
   decision about the IP/behaviour, not a missing `navigator.webdriver`
   patch. Solve it yourself in the live view (the agent hands over control)
