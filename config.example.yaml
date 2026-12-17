@@ -26,6 +26,7 @@ search_fallback_engine: duckduckgo
 # proxy: http://127.0.0.1:8080  # general HTTP/SOCKS proxy for Chromium (optional)
 # tor: false                     # route Chromium through Tor SOCKS5 (fail-closed; --tor)
 # tor_port: 9050                 # Tor SOCKS5 port on 127.0.0.1 (Tor Browser uses 9150; --tor-port)
+# tor_vpn: false                 # device-wide Tor VPN mode (no browser proxy; .onion works; --tor-vpn)
 # cdp_url: http://127.0.0.1:9222   # remote Chromium; a NEW isolated context is created
 # use_existing_context: true       # with cdp_url: use that browser's real profile/context
 #                                  # (keeps cookies + HUMAN/Cloudflare clearance; agent sees its logins)

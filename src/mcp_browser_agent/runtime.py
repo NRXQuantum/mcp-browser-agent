@@ -59,7 +59,7 @@ class Runtime:
         self.registry.set_config_enabled(settings.enabled_tools)
         self.registry.set_default_on(settings.tools_default_on)
         self.guard = UrlGuard(settings.allow_localhost, {settings.port, settings.mcp_port},
-                              resolve_dns=not settings.tor)
+                              resolve_dns=not settings.tor_active)
         self.mode = settings.mode
         self.trusted_scope = list(settings.trusted_scope)
         self.killed = False
@@ -68,6 +68,10 @@ class Runtime:
         self.human_active = 0          # >0 while the human is touching/typing in the shared view
         self.human_last = 0.0          # last human input time (short grace period)
         self.human_grace_until = 0.0   # let a just-finished verification settle before the agent resumes
+        self.tor_vpn_ok = False          # set by the startup probe / navigation check when tor_vpn is on
+        self.tor_vpn_detail = ""
+        self._tor_vpn_at = 0.0
+        self._tor_vpn_last: bool | None = None
         self.verification: dict[str, Any] | None = None   # active human-verification challenge (see verification.py)
         self.inflight: set[asyncio.Future] = set()
         self.allowed_once: set[str] = set()
@@ -106,8 +110,10 @@ class Runtime:
                 "buttons": sorted(b.buttons) if b is not None and hasattr(b, "buttons") else [],
                 "profile": None if self.settings.cdp_url else self.settings.profile_name,
                 "ephemeral": bool(self.settings.ephemeral),
-                "tor": bool(self.settings.tor),
-                "tor_proxy": self.settings.tor_socks if self.settings.tor else None}
+                "tor": bool(self.settings.tor_active),
+                "tor_proxy": self.settings.tor_socks if self.settings.tor else None,
+                "tor_vpn": bool(self.settings.tor_vpn),
+                "tor_vpn_ok": bool(self.tor_vpn_ok) if self.settings.tor_vpn else None}
 
     def publish_state(self) -> None:
         self.bus.publish({"t": "state", **self.snapshot()})
@@ -194,6 +200,8 @@ class Runtime:
     # -- domain policy ---------------------------------------------------------------------
     async def authorize_navigation(self, url: str, top_level: bool = True) -> str:
         """Hard guards first (never overridable), then domain policy for the current mode."""
+        if self.settings.tor_vpn and top_level:
+            await self.require_tor_vpn()
         host = await self.guard.check(url, top_level=top_level)
         if not host or not top_level:
             return host
@@ -218,6 +226,27 @@ class Runtime:
         else:
             self.allowed_once.add(host)
         return host
+
+    # -- Tor VPN (device-wide) ----------------------------------------------------------------
+    async def require_tor_vpn(self, max_age: float = 0.0) -> None:
+        """Fail closed unless a device-wide Tor VPN answers right now (max_age only avoids re-probing)."""
+        if not self.settings.tor_vpn:
+            return
+        if self.tor_vpn_ok and (time.monotonic() - self._tor_vpn_at) < max_age:
+            return
+        from .browser import probe_tor_vpn
+        ok, detail = await probe_tor_vpn()
+        self.set_tor_vpn(ok, detail)
+        if not ok:
+            raise Blocked(f"Tor VPN is not active ({detail}); start the VPN or use --tor")
+
+    def set_tor_vpn(self, ok: bool, detail: str = "") -> None:
+        """Record a probe result; audit only on a transition so repeated probes stay quiet."""
+        changed = self._tor_vpn_last is not ok
+        self.tor_vpn_ok, self.tor_vpn_detail = bool(ok), detail
+        self._tor_vpn_at, self._tor_vpn_last = time.monotonic(), bool(ok)
+        if changed:
+            self.audit.write("tor", enabled=bool(ok), mode="vpn", detail=detail[:160])
 
     # -- tool dispatch -----------------------------------------------------------------------
     async def call(self, spec: ToolSpec, kwargs: dict[str, Any]) -> Any:

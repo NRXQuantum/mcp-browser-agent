@@ -162,6 +162,16 @@ passes the flags). Tor is slower, so heavy pages may report `partial`/`empty`; r
 `ready_timeout_ms`/`nav_timeout_ms` if needed. Only browser traffic is routed; `update`/tunnel
 helper requests and the live-view/MCP listeners are not.
 
+**Device-wide Tor VPN (`--tor-vpn`).** If a Tor VPN app already sends the whole phone through
+Tor (VPN mode; e.g. Orbot), start the agent with `--tor-vpn` instead of `--tor`:
+```bash
+mcp-browser-agent-termux --tor-vpn
+```
+The launcher starts Chromium normally (no proxy flags), so `.onion` links open in the browser.
+Before each navigation the agent verifies that a `.onion` hostname resolves; if the VPN is off it
+refuses with an error instead of connecting directly. `tor_vpn: true` in `config.yaml` and
+`MBA_TOR_VPN=1` work as well. Do not combine `--tor` and `--tor-vpn`.
+
 Termux always drives its system Chromium. Every built-in tool is enabled by
 default; disable any tool or group in the live view. `--enable-tools` remains
 available for the old opt-in allow-list (`tools_default_on: false`).

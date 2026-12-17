@@ -1,3 +1,21 @@
+# v0.4.5
+
+Tor VPN mode (`--tor-vpn`) for setups where a device-wide Tor VPN already routes the whole
+phone through Tor (no browser proxy flag needed).
+
+- `--tor-vpn` / `tor_vpn: true` / `MBA_TOR_VPN=1`: Chromium is started **without** any proxy
+  flag, so `.onion` hostnames resolve through the VPN's Tor DNS and open normally.
+- Fail closed: before every top-level navigation the agent looks up a `.onion` hostname
+  through the system resolver; if it does not resolve, navigation is refused with a clear
+  error and nothing goes out directly. Startup performs the same check.
+- The URL guard skips local DNS in this mode, and the SOCKS/QUIC/WebRTC flags are not added
+  (the VPN handles transport). `--tor` and `--tor-vpn` cannot be combined; `proxy:` is still
+  rejected in both modes.
+- `get_status` reports `tor: true`, `tor_proxy: null`, `tor_vpn: true` and `tor_vpn_ok`.
+- The Termux launcher accepts `--tor-vpn` (and reads `tor_vpn: true` from `config.yaml`);
+  it starts Chromium normally and the agent performs the Tor check.
+- Docs: README "Use Tor", `docs/TERMUX.md` and `config.example.yaml`.
+
 # v0.4.4
 
 Reliable public MCP URLs, a Tor leak fix, and Android 10 Chromium stability.

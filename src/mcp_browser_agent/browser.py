@@ -7,6 +7,7 @@ import math
 import os
 import random
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -45,6 +46,31 @@ TOR_CDP_ENV = "MBA_TOR_CDP"      # set by the Termux launcher after it applies t
 
 def tor_chromium_args() -> list[str]:
     return list(TOR_CHROMIUM_ARGS)
+
+
+# One of the longest-lived onion sites; only Tor's DNSPort resolves .onion names (RFC 7686),
+# so a successful lookup is a strong signal that the device's DNS goes through Tor.
+TOR_VPN_CHECK_HOST = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion"
+
+
+async def probe_tor_vpn(timeout: float = 4.0) -> tuple[bool, str]:
+    """Fail closed unless a device-wide Tor VPN is resolving names through Tor.
+
+    Checks that the system resolver returns an address for a .onion hostname. No browser
+    proxy is involved: when the VPN is up the OS routes this lookup through Tor's DNSPort.
+    """
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(TOR_VPN_CHECK_HOST, 80, family=socket.AF_UNSPEC, proto=socket.IPPROTO_TCP),
+            timeout)
+    except (OSError, asyncio.TimeoutError) as e:
+        # Android's resolver raises socket.gaierror (an OSError) for unknown .onion names.
+        return False, f"{TOR_VPN_CHECK_HOST} did not resolve ({type(e).__name__})"
+    addrs = sorted({info[4][0] for info in infos if info[4]})
+    if not addrs:
+        return False, f"{TOR_VPN_CHECK_HOST} resolved to no address"
+    return True, addrs[0]
 
 
 async def probe_tor_socks(port: int, timeout: float = 2.0) -> None:
@@ -479,6 +505,13 @@ class BrowserManager:
                     "--cdp-url, or let the Termux launcher start it with --tor")
             await probe_tor_socks(s.tor_port)
             self.rt.audit.write("tor", enabled=True, socks=f"127.0.0.1:{int(s.tor_port)}")
+        if s.tor_vpn:
+            ok, detail = await probe_tor_vpn()
+            self.rt.set_tor_vpn(ok, detail)
+            if not ok:
+                raise RuntimeError(
+                    f"--tor-vpn requires a device-wide Tor VPN, but the Tor lookup failed ({detail}); "
+                    "start the VPN (e.g. Orbot VPN mode) or use --tor")
         if _on_termux():
             # Playwright's Node driver refuses to compute its browser cache path on Android.
             # The system Chromium is used directly (or over CDP), so no bundled browser is needed.

@@ -43,6 +43,7 @@ Everything else is passed to `mcp-browser-agent serve`, e.g.:
   --tunnel  --tunnel-live
   --trusted  --allowed-domain example.com  --enable-tools cookies,forms
   --tor  --tor-port 9150   Tor SOCKS5 (default 9050); applies Chromium proxy/leak flags too
+  --tor-vpn                device-wide Tor VPN mode; no Chromium proxy flags (.onion works)
 
 Ports also come from config.yaml; the launcher no longer overrides them,
 so `port` and `mcp_port` can be set (or made equal) there.
@@ -75,6 +76,7 @@ FRESH_PROFILE=0
 RESET_PROFILE=0
 UPDATE=0
 TOR=0
+TOR_VPN=0
 TOR_PORT=9050
 TOR_PORT_SET=0
 EXTERNAL_CDP=""
@@ -97,6 +99,7 @@ while [ $# -gt 0 ]; do
     --tor-port)     [ $# -ge 2 ] || die "--tor-port needs a port"
                     TOR=1; TOR_PORT="$2"; TOR_PORT_SET=1; ARGS+=(--tor-port "$2"); shift 2 ;;
     --tor-port=*)   TOR=1; TOR_PORT="${1#*=}"; TOR_PORT_SET=1; ARGS+=("$1"); shift ;;
+    --tor-vpn)      TOR_VPN=1; ARGS+=(--tor-vpn); shift ;;
     -h|--help)     usage; exit 0 ;;
     *)             ARGS+=("$1"); shift ;;
   esac
@@ -162,6 +165,17 @@ if [ "$TOR" = 0 ]; then
 fi
 if [ "$TOR" = 0 ] && [ "$ENV_TOR_DISABLED" = 0 ] && [ -n "$CONFIG_FILE" ] && grep -Eq '^[[:space:]]*tor[[:space:]]*:[[:space:]]*(true|True|TRUE|yes|Yes|YES|on|On|ON|1)[[:space:]]*(#.*)?$' "$CONFIG_FILE"; then
   TOR=1
+fi
+if [ "$TOR_VPN" = 0 ]; then
+  case "${MBA_TOR_VPN:-}" in
+    1|true|TRUE|yes|YES|on|ON) TOR_VPN=1 ;;
+  esac
+fi
+if [ "$TOR_VPN" = 0 ] && [ -n "$CONFIG_FILE" ] && grep -Eq '^[[:space:]]*tor_vpn[[:space:]]*:[[:space:]]*(true|True|TRUE|yes|Yes|YES|on|On|ON|1)[[:space:]]*(#.*)?$' "$CONFIG_FILE"; then
+  TOR_VPN=1
+fi
+if [ "$TOR" = 1 ] && [ "$TOR_VPN" = 1 ]; then
+  die "--tor and --tor-vpn cannot be combined (use one)"
 fi
 if [ "$TOR" = 1 ] && [ "$TOR_PORT_SET" = 0 ]; then
   if [ -n "${MBA_TOR_PORT:-}" ]; then
@@ -294,6 +308,11 @@ if [ "$START_BROWSER" = 1 ]; then
       --force-webrtc-ip-handling-policy=disable_non_proxied_udp
     )
     export MBA_TOR_CDP=1
+  fi
+  if [ "$TOR_VPN" = 1 ]; then
+    # Device-wide VPN (e.g. Orbot VPN mode): no Chromium proxy flags, so .onion names resolve
+    # through the VPN's Tor DNS. The agent probes the VPN before every navigation (fail-closed).
+    log "Tor VPN: device-wide mode (no Chromium proxy flags); the agent verifies Tor before each navigation"
   fi
   # Keep the initial URL LAST: Chromium stops treating later words as switches after
   # a positional URL, which previously made --proxy-server/--user-agent ineffective.

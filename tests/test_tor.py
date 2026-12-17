@@ -12,8 +12,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from conftest import call, free_port, make_runtime
-from mcp_browser_agent.browser import probe_tor_socks, tor_chromium_args
-from mcp_browser_agent.config import Settings
+from mcp_browser_agent.browser import probe_tor_socks, probe_tor_vpn, tor_chromium_args
+from mcp_browser_agent.config import Settings, load_settings
+from mcp_browser_agent.runtime import ToolError
 from mcp_browser_agent.urlguard import Blocked, UrlGuard
 
 
@@ -168,3 +169,87 @@ def test_tor_chromium_flags_disable_udp_quic_and_prefetch():
     assert "--disable-quic" in args
     assert "--dns-prefetch-disable" in args
     assert any("disable_non_proxied_udp" in a for a in args)
+
+
+def test_tor_vpn_cli_config_and_validation(tmp_path, monkeypatch):
+    from mcp_browser_agent.cli import build_parser, settings_from
+    for var in ("MBA_TOR", "MBA_TOR_VPN", "MBA_TOR_PORT", "MBA_CONFIG"):
+        monkeypatch.delenv(var, raising=False)
+    base = ["serve", "--home", str(tmp_path)]
+    s = settings_from(build_parser().parse_args(base + ["--tor-vpn"]))
+    assert s.tor_vpn is True and s.tor is False and s.tor_active is True
+    assert Settings(home=str(tmp_path)).tor_active is False
+    with pytest.raises(ValueError, match="tor_vpn"):
+        Settings(home=str(tmp_path), tor=True, tor_vpn=True)
+    with pytest.raises(ValueError, match="proxy"):
+        Settings(home=str(tmp_path), tor_vpn=True, proxy="http://127.0.0.1:8080")
+    cfg = tmp_path / "torvpn.yaml"
+    cfg.write_text("tor_vpn: true\n", encoding="utf-8")
+    assert load_settings(config_file=str(cfg)).tor_active is True
+    monkeypatch.setenv("MBA_TOR_VPN", "1")
+    assert load_settings().tor_vpn is True
+
+
+async def test_probe_tor_vpn_requires_onion_resolution(monkeypatch):
+    loop = asyncio.get_running_loop()
+
+    async def resolves(*a, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+
+    monkeypatch.setattr(loop, "getaddrinfo", resolves)
+    assert await probe_tor_vpn() == (True, "127.0.0.1")
+
+    async def fails(*a, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(loop, "getaddrinfo", fails)
+    ok, detail = await probe_tor_vpn()
+    assert ok is False and "did not resolve" in detail
+
+    async def empty(*a, **kw):
+        return []
+
+    monkeypatch.setattr(loop, "getaddrinfo", empty)
+    ok, detail = await probe_tor_vpn()
+    assert ok is False and "no address" in detail
+
+    async def slow(*a, **kw):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(loop, "getaddrinfo", slow)
+    ok, detail = await probe_tor_vpn(timeout=0.05)
+    assert ok is False and "TimeoutError" in detail
+
+
+async def test_tor_vpn_startup_fails_closed_without_a_vpn(home, monkeypatch):
+    async def down():
+        return False, "duckduckgo.onion did not resolve (gaierror)"
+
+    monkeypatch.setattr("mcp_browser_agent.browser.probe_tor_vpn", down)
+    with pytest.raises(RuntimeError, match="Tor VPN"):
+        await make_runtime(home, tor_vpn=True)
+
+
+async def test_tor_vpn_refuses_navigation_when_vpn_drops(home, site, monkeypatch):
+    state = {"ok": True}
+
+    async def probe():
+        return (True, "127.0.0.1") if state["ok"] else (False, "onion lookup failed")
+
+    monkeypatch.setattr("mcp_browser_agent.browser.probe_tor_vpn", probe)
+    rt, bm = await make_runtime(home, tor_vpn=True, mode="trusted",
+                                trusted_scope=["127.0.0.1", "tor-vpn.invalid"])
+    try:
+        status = await call(rt, "get_status")
+        assert status["tor"] is True and status["tor_vpn"] is True and status["tor_vpn_ok"] is True
+        assert status["tor_proxy"] is None
+        out = await call(rt, "navigate", url=site + "/")
+        assert "Hello Fixture" in out
+        assert rt.guard.resolve_dns is False          # hostnames are not looked up locally
+        state["ok"] = False
+        with pytest.raises(ToolError, match="Tor VPN"):
+            await call(rt, "navigate", url=site + "/page2")
+        status = await call(rt, "get_status")
+        assert status["tor_vpn_ok"] is False
+    finally:
+        await bm.stop()

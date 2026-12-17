@@ -277,6 +277,60 @@ raise SystemExit(1)
     assert lines.index("--proxy-server=socks5://127.0.0.1:9150") < len(lines) - 1
 
 
+
+def test_termux_launcher_tor_vpn_uses_no_proxy_flags(tmp_path):
+    repo = tmp_path / "repo"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "termux-run.sh", scripts / "termux-run.sh")
+    agent_args = tmp_path / "agent.args"
+    agent = repo / ".venv" / "bin" / "mcp-browser-agent"
+    agent.parent.mkdir(parents=True)
+    _write_exe(agent, """#!/usr/bin/env bash
+printf '%s\n' "$@" > "$FAKE_AGENT_ARGS"
+exit 0
+""")
+    chrome_args = tmp_path / "chrome.args"
+    chrome = _write_exe(tmp_path / "fake-chromium", f"""#!{sys.executable}
+import sys
+if "--version" in sys.argv[1:]:
+    print("Chromium 123.0.0.0")
+    raise SystemExit(0)
+with open({str(chrome_args)!r}, "w", encoding="utf-8") as fh:
+    fh.write("\\n".join(sys.argv[1:]))
+raise SystemExit(1)
+""")
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "MBA_HOME": str(tmp_path / "data"),
+        "MBA_CHROMIUM_BIN": str(chrome),
+        "PLAYWRIGHT_NODEJS_PATH": "/bin/true",
+        "FAKE_AGENT_ARGS": str(agent_args),
+    }
+    for var in ("MBA_TOR", "MBA_TOR_VPN"):
+        env.pop(var, None)
+    proc = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--tor-vpn", "--no-open"],
+        env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc.returncode != 0, proc.stderr           # fake Chromium exited after recording its args
+    assert chrome_args.exists(), proc.stderr
+    args = chrome_args.read_text("utf-8")
+    assert "--proxy-server" not in args
+    assert "--proxy-bypass-list" not in args
+    assert args.splitlines()[-1] == "about:blank"
+    assert "Tor VPN" in proc.stderr
+    # Without starting Chromium, the launcher must hand --tor-vpn straight to the agent.
+    proc2 = subprocess.run(
+        ["bash", str(scripts / "termux-run.sh"), "--tor-vpn", "--no-open", "--no-browser",
+         "--cdp-url", "http://127.0.0.1:1"],
+        env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
+    )
+    assert proc2.returncode == 0, proc2.stderr
+    assert "--tor-vpn" in agent_args.read_text("utf-8").splitlines()
+
+
 def test_termux_launcher_reads_tor_from_config(tmp_path):
     repo = tmp_path / "repo"
     scripts = repo / "scripts"
@@ -371,7 +425,8 @@ raise SystemExit(1)
         ["bash", str(scripts / "termux-run.sh"), "--no-open"],
         env=env, capture_output=True, text=True, timeout=30, cwd=tmp_path,
     )
-    assert proc.returncode != 0
+    assert proc.returncode != 0, proc.stderr
+    assert env_file.exists(), proc.stderr
     preload = env_file.read_text("utf-8").split(":")
     assert str(shim) in preload
     assert "Chromium syscall shim" in proc.stderr

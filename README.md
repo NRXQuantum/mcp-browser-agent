@@ -12,7 +12,7 @@ A **security-first MCP server** that lets an AI agent drive a real (sandboxed) C
 * **Screen recording**: `record_video` captures a fixed clip, or `start_recording`/`stop_recording` records while the agent keeps working — whole viewport, one element (`ref`) or a rectangle, with custom seconds/fps/quality/bitrate/resolution. It returns a labelled storyboard (and `video_frames` re-reads any saved moment), saved as MP4/WebM/GIF in the sandbox; no audio.
 * **Files you share**: add images, video, audio, PDF, text or a checked `.zip` in the live view's **Files** tab — pick, paste (`Ctrl+V`) or drag them anywhere onto the live view. They land in the sandbox `uploads/` folder (25 MB per file, 200 MB total by default), so the agent can attach one with `upload_file` (file inputs or real drag-and-drop zones) or read it as text/OCR. The agent only ever sees that folder, and **only you can delete files** — "Delete" in the Files panel; there is no agent delete tool.
 * **Local dev servers work**: loopback (`localhost`, `127.0.0.1`, `::1`) is allowed, except the agent's own control/live-view ports. Private LAN and cloud-metadata addresses stay blocked.
-* **Tor mode (`--tor`)**: route Chromium through Tor SOCKS5 (default `127.0.0.1:9050`; `--tor-port 9150` for Tor Browser/Orbot), fail closed if Tor is unreachable, disable the loopback proxy bypass / QUIC / DNS prefetch / non-proxied WebRTC UDP, and resolve hostnames through Tor instead of local DNS. `get_status` and the audit log report Tor. See [Use Tor](#use-tor---tor).
+* **Tor mode (`--tor`)**: route Chromium through Tor SOCKS5 (default `127.0.0.1:9050`; `--tor-port 9150` for Tor Browser/Orbot), fail closed if Tor is unreachable, disable the loopback proxy bypass / QUIC / DNS prefetch / non-proxied WebRTC UDP, and resolve hostnames through Tor instead of local DNS. `get_status` and the audit log report Tor. For a device-wide Tor VPN (no proxy flags; `.onion` sites work), see `--tor-vpn` below. See [Use Tor](#use-tor---tor).
 * **Browser selection**: Termux uses its system Chromium; on desktop the agent detects Brave/Chrome/Chromium (and asks when both Brave and Chrome/Chromium are installed).
 * Python ≥ 3.10, MIT licensed. Built on the official MCP SDK + Playwright + Starlette (see [Credits](#credits--acknowledgements)).
 
@@ -191,6 +191,18 @@ Environment equivalent: `MBA_TOR=1` and `MBA_TOR_PORT=9150`. `--tor-port 9150` o
 - **Scope:** only browser traffic is routed through Tor — `update`/tunnel helper requests and the live-view/MCP
   listeners are not. Tor hides your IP but not cookies/logins/profiles or browser fingerprint; use `--ephemeral`
   when you need a clean session. Sites may challenge Tor exits; the agent never bypasses CAPTCHA/human checks.
+
+#### Device-wide Tor VPN (`--tor-vpn`)
+If a separate app already routes the whole device through Tor (VPN mode, e.g. Orbot), use `--tor-vpn` **instead of**
+`--tor`. Chromium is then started with no proxy flag, so `.onion` links open normally in the browser.
+```bash
+mcp-browser-agent-termux --tor-vpn
+mcp-browser-agent serve --tor-vpn
+```
+Set `tor_vpn: true` in `config.yaml` or `MBA_TOR_VPN=1` to make it the default. Before every navigation the agent
+checks that a `.onion` name actually resolves; if the VPN is off the navigation is refused instead of going out
+directly. `--tor` and `--tor-vpn` cannot be combined, and `proxy:` is rejected in both modes. `get_status` reports
+`tor_vpn: true`, `tor_vpn_ok: true`, `tor: true` and `tor_proxy: null`.
 
 ### Temporary combined test preset (public MCP + no bearer + trusted + Tor)
 For a short integration test that exercises the tunnel, add-ons and Tor together, use this exact command:

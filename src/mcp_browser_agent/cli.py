@@ -56,6 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="route the browser through Tor SOCKS5 at 127.0.0.1 (fail-closed: refuses to start if absent)")
     s.add_argument("--tor-port", type=int, default=None,
                    help="Tor SOCKS5 port for --tor (default 9050; Tor Browser uses 9150)")
+    s.add_argument("--tor-vpn", action="store_true", default=None,
+                   help="use a device-wide Tor VPN instead of a local SOCKS proxy (no proxy flags; .onion works)")
     s.add_argument("--no-localhost", dest="allow_localhost", action="store_const", const=False, default=None,
                    help="block all loopback dev servers again")
     s.add_argument("--allow-domain", action="append", dest="allowed_domains", help="pre-approve a domain (repeatable)")
@@ -122,7 +124,7 @@ def settings_from(args):
                                                "plugins_dir", "tls_cert", "tls_key", "home", "allowed_domains", "allowed_hosts",
                                                "human_verification", "stealth", "human_mouse", "user_agent", "locale", "timezone",
                                                "browser_channel", "browser_choice", "search_fallback", "search_fallback_engine",
-                                               "use_existing_context", "tor", "tor_port",
+                                               "use_existing_context", "tor", "tor_port", "tor_vpn",
                                                "addons", "tunnel", "tunnel_live", "allow_open_shared_mcp", "allow_remote_mcp",
                                                "persist_token", "tunnel_provider")}
     if getattr(args, "tor_port", None) is not None:
