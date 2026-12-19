@@ -1,3 +1,12 @@
+# v0.4.6
+
+Fix `.onion` sites failing with `ERR_BLOCKED_BY_CLIENT` in both Tor modes.
+
+- Chromium 158's HTTPS-First Balanced Mode upgrades `http://<name>.onion` to HTTPS. Onion
+  services are plain HTTP over Tor, so the upgrade fails and Chromium reports
+  `ERR_BLOCKED_BY_CLIENT`. Both `--tor` and `--tor-vpn` (including the Termux launcher's
+  Chromium) now disable that feature, so `.onion` links load.
+
 # v0.4.5
 
 Tor VPN mode (`--tor-vpn`) for setups where a device-wide Tor VPN already routes the whole

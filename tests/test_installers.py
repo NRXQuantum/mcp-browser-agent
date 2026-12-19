@@ -270,6 +270,7 @@ raise SystemExit(1)
     assert "--disable-quic" in args
     assert "--dns-prefetch-disable" in args
     assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    assert "--disable-features=HttpsFirstBalancedMode" in args
     # Chromium stops parsing switches after the first positional URL: about:blank must be last,
     # otherwise --proxy-server/--user-agent are silently ignored (a Tor leak).
     lines = args.splitlines()
@@ -319,6 +320,7 @@ raise SystemExit(1)
     args = chrome_args.read_text("utf-8")
     assert "--proxy-server" not in args
     assert "--proxy-bypass-list" not in args
+    assert "--disable-features=HttpsFirstBalancedMode" in args
     assert args.splitlines()[-1] == "about:blank"
     assert "Tor VPN" in proc.stderr
     # Without starting Chromium, the launcher must hand --tor-vpn straight to the agent.

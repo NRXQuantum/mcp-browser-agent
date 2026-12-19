@@ -42,10 +42,26 @@ TOR_CHROMIUM_ARGS = (
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 )
 TOR_CDP_ENV = "MBA_TOR_CDP"      # set by the Termux launcher after it applies the same flags
+# Chromium 158's HTTPS-First Balanced Mode upgrades http://<name>.onion to HTTPS. Onion
+# services are plain HTTP (Tor already encrypts the hop), so the upgrade fails TLS and
+# Chromium surfaces "ERR_BLOCKED_BY_CLIENT". Turn it off for both Tor modes.
+TOR_HTTPS_FIRST_FEATURE = "HttpsFirstBalancedMode"
 
 
 def tor_chromium_args() -> list[str]:
     return list(TOR_CHROMIUM_ARGS)
+
+
+def chromium_base_args(s: Any) -> list[str]:
+    """Baseline Chromium flags for the agent's own browser launch."""
+    disabled_features = "Translate,PasswordLeakDetection,AutofillServerCommunication"
+    if s.tor or s.tor_vpn:
+        disabled_features += "," + TOR_HTTPS_FIRST_FEATURE
+    return ["--disable-extensions", "--disable-sync", "--no-first-run", "--disable-background-networking",
+            f"--disable-features={disabled_features}",
+            "--password-store=basic", "--disable-save-password-bubble", "--disable-component-update",
+            "--enable-unsafe-swiftshader", "--force-color-profile=srgb", "--force-device-scale-factor=1",
+            f"--window-size={s.viewport_width},{s.viewport_height}"]
 
 
 # One of the longest-lived onion sites; only Tor's DNSPort resolves .onion names (RFC 7686),
@@ -524,11 +540,7 @@ class BrowserManager:
         #  * no --deny-permission-prompts / permissions=[] (that made Notification.permission "denied"),
         #  * SwiftShader WebGL stays available (a missing WebGL context is an easy bot signal),
         #  * a real window size and sRGB colour profile.
-        args = ["--disable-extensions", "--disable-sync", "--no-first-run", "--disable-background-networking",
-                "--disable-features=Translate,PasswordLeakDetection,AutofillServerCommunication",
-                "--password-store=basic", "--disable-save-password-bubble", "--disable-component-update",
-                "--enable-unsafe-swiftshader", "--force-color-profile=srgb", "--force-device-scale-factor=1",
-                f"--window-size={s.viewport_width},{s.viewport_height}"]
+        args = chromium_base_args(s)
         if s.tor:
             args.extend(tor_chromium_args())
         if _on_termux():

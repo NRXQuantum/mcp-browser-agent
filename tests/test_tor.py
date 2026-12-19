@@ -12,7 +12,12 @@ from urllib.parse import urlsplit
 import pytest
 
 from conftest import call, free_port, make_runtime
-from mcp_browser_agent.browser import probe_tor_socks, probe_tor_vpn, tor_chromium_args
+from mcp_browser_agent.browser import (
+    chromium_base_args,
+    probe_tor_socks,
+    probe_tor_vpn,
+    tor_chromium_args,
+)
 from mcp_browser_agent.config import Settings, load_settings
 from mcp_browser_agent.runtime import ToolError
 from mcp_browser_agent.urlguard import Blocked, UrlGuard
@@ -169,6 +174,18 @@ def test_tor_chromium_flags_disable_udp_quic_and_prefetch():
     assert "--disable-quic" in args
     assert "--dns-prefetch-disable" in args
     assert any("disable_non_proxied_udp" in a for a in args)
+
+
+def test_tor_modes_disable_https_first_upgrades(tmp_path):
+    """Chromium 158 upgrades http://*.onion to HTTPS and reports ERR_BLOCKED_BY_CLIENT."""
+    def features(**kw):
+        args = chromium_base_args(Settings(home=str(tmp_path), **kw))
+        return next(a for a in args if a.startswith("--disable-features="))
+
+    assert "HttpsFirstBalancedMode" in features(tor=True).split(",")
+    assert "HttpsFirstBalancedMode" in features(tor_vpn=True).split(",")
+    # Ordinary mode keeps Chromium's default feature set untouched.
+    assert "HttpsFirstBalancedMode" not in features().split(",")
 
 
 def test_tor_vpn_cli_config_and_validation(tmp_path, monkeypatch):

@@ -314,6 +314,12 @@ if [ "$START_BROWSER" = 1 ]; then
     # through the VPN's Tor DNS. The agent probes the VPN before every navigation (fail-closed).
     log "Tor VPN: device-wide mode (no Chromium proxy flags); the agent verifies Tor before each navigation"
   fi
+  if [ "$TOR" = 1 ] || [ "$TOR_VPN" = 1 ]; then
+    # Chromium 158's HTTPS-First Balanced Mode upgrades http://<name>.onion to HTTPS.
+    # Onion services are plain-HTTP (Tor encrypts the hop), so the upgrade fails and Chromium
+    # reports ERR_BLOCKED_BY_CLIENT. Keep .onion navigations on HTTP in both Tor modes.
+    CHROME_FLAGS+=(--disable-features=HttpsFirstBalancedMode)
+  fi
   # Keep the initial URL LAST: Chromium stops treating later words as switches after
   # a positional URL, which previously made --proxy-server/--user-agent ineffective.
   CHROME_FLAGS+=(about:blank)
